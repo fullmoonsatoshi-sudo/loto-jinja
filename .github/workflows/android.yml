@@ -49,8 +49,20 @@ jobs:
           cp android/app/build/outputs/bundle/release/app-release.aab "out/loto-jinja-$v-release-unsigned.aab"
           cp android/app/build/outputs/apk/release/app-release-unsigned.apk "out/loto-jinja-$v-release-unsigned.apk"
           (cd out && sha256sum * > "loto-jinja-$v-SHA256SUMS.txt" && cat "loto-jinja-$v-SHA256SUMS.txt")
-          # AdMob のアプリIDが入っていることを確かめる（src/ads-config.js の appId）
-          "$ANDROID_HOME"/build-tools/*/aapt2 dump xmltree "out/loto-jinja-$v-release-unsigned.apk" --file AndroidManifest.xml | grep -A1 'gms.ads.APPLICATION_ID' | tail -1
+          # 広告のIDがビルドの種類どおりか確かめる（デバッグ版＝テスト用、リリース版＝本番。src/ads-config.js）
+          test_id=$(node -e "import('./src/ads-config.js').then(m => console.log(m.TEST_ADS.appId))")
+          prod_id=$(node -e "import('./src/ads-config.js').then(m => console.log(m.PRODUCTION_ADS.appId))")
+          aapt2=$(ls "$ANDROID_HOME"/build-tools/*/aapt2 | tail -1)
+          check() { # <ファイル> <期待するアプリID> <期待する mode>
+            id=$("$aapt2" dump xmltree "$1" --file AndroidManifest.xml | grep -A1 'gms.ads.APPLICATION_ID' | grep -o 'ca-app-pub-[0-9~]*' | head -1)
+            mode=$(unzip -p "$1" $( [ "${1##*.}" = aab ] && echo base/assets/public/ads-build.json || echo assets/public/ads-build.json ) | tr -d ' \n')
+            echo "$(basename "$1")：アプリID $id ／ ads-build.json $mode"
+            [ "$id" = "$2" ] && [ "$mode" = "{\"mode\":\"$3\"}" ] || { echo "::error::$(basename "$1") の広告のIDが想定と違います（期待：$2・$3）"; exit 1; }
+          }
+          check "out/loto-jinja-$v-debug.apk" "$test_id" test
+          check "out/loto-jinja-$v-release-unsigned.apk" "$prod_id" production
+          mode=$(unzip -p "out/loto-jinja-$v-release-unsigned.aab" base/assets/public/ads-build.json | tr -d ' \n'); echo "AAB：ads-build.json $mode"
+          [ "$mode" = '{"mode":"production"}' ] || { echo "::error::AAB の ads-build.json が本番になっていません"; exit 1; }
       - uses: actions/upload-artifact@v4
         with:
           name: debug-apk

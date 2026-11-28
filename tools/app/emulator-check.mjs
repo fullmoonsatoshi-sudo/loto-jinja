@@ -177,6 +177,8 @@ async function main() {
   note(`ホームの回：${await js("document.querySelector('.result-head').textContent.replace(/\\s+/g, ' ')")}`);
   const banner = await waitFor("getComputedStyle(document.documentElement).getPropertyValue('--ad-space').trim() !== '0px' && getComputedStyle(document.documentElement).getPropertyValue('--ad-space').trim() !== ''", 45000);
   check('バナー広告（テスト）が出て、その分の余白がある', banner, `--ad-space=${await js("getComputedStyle(document.documentElement).getPropertyValue('--ad-space').trim()")}`);
+  const adMode = await js("sessionStorage.getItem('lotojinja.ads.mode')");
+  check('デバッグ版はテスト用の広告ID（本番の広告を押してしまわない）', adMode === '"test"', `mode=${adMode}`);
   await sleep(2000);
   shot('home-banner');
   await checkBottom('ホーム');

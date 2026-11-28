@@ -1,10 +1,17 @@
 apply plugin: 'com.android.application'
 
-// AdMob のアプリIDは src/ads-config.js の appId から読む（本番IDへの切り替えは、そのファイルだけを書きかえる）
+// AdMob のアプリIDは src/ads-config.js から読む（IDを変えるときは、そのファイルだけを書きかえる）。
+// デバッグ版は TEST_ADS（Google のテスト用）、リリース版は PRODUCTION_ADS（本番）のアプリIDを AndroidManifest に入れる。
+// 広告ユニットIDの切り替えは、ビルドの種類ごとの src/debug|release/assets/public/ads-build.json を src/native.js が読んで行う
 def adsConfig = file('../../src/ads-config.js').text
-def admobAppIdMatch = (adsConfig =~ /appId:\s*'(ca-app-pub-\d+~\d+)'/)
-if (!admobAppIdMatch.find()) throw new GradleException('src/ads-config.js に appId（ca-app-pub-…~…）が見つかりません')
-def admobAppId = admobAppIdMatch.group(1)
+def admobAppIdOf = { String name ->
+    def m = (adsConfig =~ /(?s)${name}\s*=\s*\{.*?appId:\s*'(ca-app-pub-\d+~\d+)'/)
+    if (!m.find()) throw new GradleException("src/ads-config.js の ${name} に appId（ca-app-pub-…~…）が見つかりません")
+    return m.group(1)
+}
+def admobTestAppId = admobAppIdOf('TEST_ADS')
+def admobProductionAppId = admobAppIdOf('PRODUCTION_ADS')
+println "AdMob アプリID：デバッグ版 ${admobTestAppId}（テスト用）／リリース版 ${admobProductionAppId}（本番）"
 
 android {
     namespace = "io.github.fullmoonsatoshisudo.lotojinja"
@@ -16,7 +23,6 @@ android {
         // 版の番号：Play に上げるたびに versionCode を1つ上げる（TWA 版で 1 を使ったので 2 から）
         versionCode 2
         versionName "1.0.0"
-        manifestPlaceholders = [admobAppId: admobAppId]
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -37,8 +43,10 @@ android {
     buildTypes {
         debug {
             signingConfig signingConfigs.debug
+            manifestPlaceholders = [admobAppId: admobTestAppId]
         }
         release {
+            manifestPlaceholders = [admobAppId: admobProductionAppId]
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
         }

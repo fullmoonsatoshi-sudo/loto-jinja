@@ -1103,23 +1103,44 @@ t('予備のせりふ（app.js の CHARS）：福が来る・神託が届く・�
 // --- Android アプリ（ネイティブ版）の設定 ---
 {
   const read = f => fs.readFileSync(new URL(`../${f}`, import.meta.url), 'utf8');
-  const { ADS, IS_TEST_ADS } = await import('../src/ads-config.js');
-  t('広告の設定（src/ads-config.js）：4つのIDの形', () => {
-    assert.match(ADS.appId, /^ca-app-pub-\d{16}~\d{10}$/); assert.match(ADS.banner, /^ca-app-pub-\d{16}\/\d{10}$/);
-    assert.match(ADS.rewarded, /^ca-app-pub-\d{16}\/\d{10}$/); assert.match(ADS.publisherId, /^pub-\d{16}$/);
-    assert.equal(ADS.appId.split('~')[0], ADS.banner.split('/')[0]); assert.equal(ADS.appId.split('~')[0], ADS.rewarded.split('/')[0]);
-    assert.equal(ADS.publisherId, ADS.appId.slice('ca-app-'.length).split('~')[0]);
-    assert.equal(typeof IS_TEST_ADS, 'boolean');
+  const AC = await import('../src/ads-config.js');
+  const fmt = (A, label) => {
+    assert.match(A.appId, /^ca-app-pub-\d{16}~\d{10}$/, label); assert.match(A.banner, /^ca-app-pub-\d{16}\/\d{10}$/, label);
+    assert.match(A.rewarded, /^ca-app-pub-\d{16}\/\d{10}$/, label); assert.match(A.publisherId, /^pub-\d{16}$/, label);
+    assert.equal(A.appId.split('~')[0], A.banner.split('/')[0]); assert.equal(A.appId.split('~')[0], A.rewarded.split('/')[0]);
+    assert.equal(A.publisherId, A.appId.slice('ca-app-'.length).split('~')[0]);
+  };
+  t('広告の設定（src/ads-config.js）：テスト用と本番の4つのIDの形', () => {
+    fmt(AC.TEST_ADS, 'テスト用'); fmt(AC.PRODUCTION_ADS, '本番');
+    assert.equal(AC.TEST_ADS.publisherId, 'pub-3940256099942544'); // Google のテスト用
+    assert.notEqual(AC.PRODUCTION_ADS.publisherId, AC.TEST_ADS.publisherId);
+  });
+  t('広告の設定：ビルドの種類で使うIDが決まる（production だけ本番、それ以外・不明はテスト用）', () => {
+    assert.equal(AC.adsFor('production'), AC.PRODUCTION_ADS);
+    for (const m of ['test', undefined, null, '', 'PRODUCTION']) assert.equal(AC.adsFor(m), AC.TEST_ADS, String(m));
+    assert.equal(AC.isTestAds(AC.TEST_ADS), true); assert.equal(AC.isTestAds(AC.PRODUCTION_ADS), false);
   });
   if (fs.existsSync(new URL('../android/app/build.gradle', import.meta.url))) {
     const gradle = read('android/app/build.gradle'), manifest = read('android/app/src/main/AndroidManifest.xml'), vars = read('android/variables.gradle');
-    t('Android：広告のアプリIDは src/ads-config.js から読み、AndroidManifest に入る', () => {
-      const re = /appId:\s*'(ca-app-pub-\d+~\d+)'/; // android/app/build.gradle と同じ読み方
-      assert.equal(read('src/ads-config.js').match(re)[1], ADS.appId);
-      assert.ok(gradle.includes("file('../../src/ads-config.js')") && gradle.includes('manifestPlaceholders = [admobAppId: admobAppId]'));
+    t('Android：デバッグ版はテスト用、リリース版は本番のアプリIDと広告ユニットIDになる', () => {
+      const cfg = read('src/ads-config.js');
+      const appIdOf = name => cfg.match(new RegExp(`${name}\\s*=\\s*\\{[\\s\\S]*?appId:\\s*'(ca-app-pub-\\d+~\\d+)'`))[1]; // build.gradle と同じ読み方
+      assert.equal(appIdOf('TEST_ADS'), AC.TEST_ADS.appId); assert.equal(appIdOf('PRODUCTION_ADS'), AC.PRODUCTION_ADS.appId);
+      assert.ok(gradle.includes("admobAppIdOf('TEST_ADS')") && gradle.includes("admobAppIdOf('PRODUCTION_ADS')"));
+      const dbg = gradle.slice(gradle.indexOf('        debug {'), gradle.indexOf('        release {')), rel = gradle.slice(gradle.indexOf('        release {'));
+      assert.ok(dbg.includes('manifestPlaceholders = [admobAppId: admobTestAppId]'), 'debug');
+      assert.ok(rel.includes('manifestPlaceholders = [admobAppId: admobProductionAppId]'), 'release');
       assert.ok(manifest.includes('com.google.android.gms.ads.APPLICATION_ID') && manifest.includes('${admobAppId}'));
+      assert.deepEqual(JSON.parse(read('android/app/src/debug/assets/public/ads-build.json')), { mode: 'test' });
+      assert.deepEqual(JSON.parse(read('android/app/src/release/assets/public/ads-build.json')), { mode: 'production' });
+      assert.ok(!fs.existsSync(new URL('../src/ads-build.json', import.meta.url)), 'src/ に ads-build.json を置かない（置くとどのビルドも同じになる）');
     });
-    t('Android：versionCode 2 以上・versionName・minSdk 24・targetSdk/compileSdk 36・縦固定・パッケージ名', () => {
+    t('Android：バックアップ・機種変更の移行をしない（allowBackup=false と dataExtractionRules）', () => {
+      assert.ok(manifest.includes('android:allowBackup="false"') && manifest.includes('android:dataExtractionRules="@xml/data_extraction_rules"'));
+      const rules = read('android/app/src/main/res/xml/data_extraction_rules.xml');
+      for (const part of ['cloud-backup', 'device-transfer']) for (const d of ['root', 'file', 'database', 'sharedpref', 'external']) assert.match(rules, new RegExp(`<${part}>[\\s\\S]*domain="${d}"[\\s\\S]*</${part}>`), `${part} ${d}`);
+    });
+  t('Android：versionCode 2 以上・versionName・minSdk 24・targetSdk/compileSdk 36・縦固定・パッケージ名', () => {
       assert.ok(Number(gradle.match(/versionCode\s+(\d+)/)[1]) >= 2); assert.match(gradle, /versionName\s+"\d+\.\d+\.\d+"/);
       assert.match(vars, /minSdkVersion = 24/); assert.match(vars, /compileSdkVersion = 36/); assert.match(vars, /targetSdkVersion = 36/);
       assert.ok(manifest.includes('android:screenOrientation="portrait"'));

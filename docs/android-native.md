@@ -45,30 +45,37 @@ Web 版（GitHub Pages）はこれまでどおり `src/` をそのまま公開�
 - 子ども向けとして扱わない（`tagForChildDirectedTreatment: false`、`tagForUnderAgeOfConsent: false`）。
 - Web 版（ブラウザ）では広告を出さない。
 
-### 3-1. 本番の広告IDに切り替える手順（★ オーナーから4つのIDをもらったら）
-書きかえるのは **`src/ads-config.js` の1ファイルだけ**。
-```js
-export const ADS = {
-  appId: 'ca-app-pub-XXXXXXXXXXXXXXXX~YYYYYYYYYY',   // AdMob のアプリID（「~」を含む）
-  banner: 'ca-app-pub-XXXXXXXXXXXXXXXX/ZZZZZZZZZZ',  // バナー広告ユニットID（「/」を含む）
-  rewarded: 'ca-app-pub-XXXXXXXXXXXXXXXX/WWWWWWWWWW', // リワード広告ユニットID
-  publisherId: 'pub-XXXXXXXXXXXXXXXX',               // パブリッシャーID
-};
-```
-1. 上の4つを書きかえる（テスト用ID `ca-app-pub-3940256099942544…` のままだとテスト広告になる。`IS_TEST_ADS` は自動で false になる）
-2. `android/app/build.gradle` の `versionCode` を1つ上げる
-3. コミットして push → GitHub Actions「Androidアプリを作る」を実行 → できた AAB を署名して Play に上げる
-- アプリIDは、ビルドのときに `android/app/build.gradle` が `src/ads-config.js` から読んで AndroidManifest（`com.google.android.gms.ads.APPLICATION_ID`）に入れる。AndroidManifest は書きかえない。ビルドのログ「できたファイルをまとめる」に、入ったアプリIDが出る。
-- 注意：本番IDにしたあと、開発中に自分の端末で広告をタップし続けない（無効なクリックとして AdMob のアカウントが止められることがある）。確かめるときは AdMob の管理画面で自分の端末を「テストデバイス」に登録する。
+### 3-1. 広告のID（本番IDは 2026-11-28 に設定済み）
+IDはすべて **`src/ads-config.js`** にある。**ビルドの種類で自動的に切り替わる**：
+| ビルド | 使うID | 目的 |
+|---|---|---|
+| デバッグ版（`…-debug.apk`。実機確認・エミュレーター） | `TEST_ADS`（Google のテスト用ID） | オーナーが実機で触ったときに自分の本番広告を押してしまう事故（無効なクリック）を防ぐ |
+| リリース版（`…-release-unsigned.aab`／`.apk`。Play に出す） | `PRODUCTION_ADS`（オーナーの AdMob の本番ID） | 収益になる本物の広告 |
 
-### 3-2. app-ads.txt（オーナーのパブリッシャーIDが必要）
-- 置き場所：**https://fullmoonsatoshi-sudo.github.io/app-ads.txt**（リポジトリ `fullmoonsatoshi-sudo/fullmoonsatoshi-sudo.github.io` のいちばん上の階層。このリポジトリ（loto-jinja）からは push できないので、手で置く）
-- 中身（1行。`pub-XXXXXXXXXXXXXXXX` をパブリッシャーIDに）：
+本番ID（オーナーの AdMob。2026-11-28）：
+- アプリID `ca-app-pub-3267026111299066~6770349403`
+- バナー「ロト神社_バナー_タブの上」 `ca-app-pub-3267026111299066/6578777719`
+- リワード「ロト神社_リワード_神託3回」（報酬 3・アイテム「神託」） `ca-app-pub-3267026111299066/9013369368`
+- パブリッシャーID `pub-3267026111299066`
+
+しくみ：
+- **アプリID**（AndroidManifest の `com.google.android.gms.ads.APPLICATION_ID`）：`android/app/build.gradle` が `src/ads-config.js` の `TEST_ADS.appId`／`PRODUCTION_ADS.appId` を読み、デバッグ版・リリース版それぞれに入れる。AndroidManifest は書きかえない。
+- **広告ユニットID**：ビルドの種類ごとにアプリに入る `android/app/src/debug/assets/public/ads-build.json`（`{"mode":"test"}`）と `android/app/src/release/assets/public/ads-build.json`（`{"mode":"production"}`）を `src/native.js` が読んで選ぶ（読めないときは安全のためテスト用）。
+- **確かめ方**：
+  - ビルドのログ：Gradle が「AdMob アプリID：デバッグ版 …（テスト用）／リリース版 …（本番）」と出す。GitHub Actions の「できたファイルをまとめる」で、できた debug.apk・release APK・AAB の中のアプリIDと `ads-build.json` を読み、想定と違えばビルドを失敗にする。
+  - `node tools/test.mjs`：IDの形、ビルドの種類ごとの割り当て、`ads-build.json` の中身を確かめる。
+  - アプリ：起動時に console に「広告：本番のID」または「広告：テスト用のID」と出る（エミュレーターの summary にも残る）。
+
+IDを変えるとき：`src/ads-config.js` の `PRODUCTION_ADS` を書きかえ → `android/app/build.gradle` の `versionCode` を1つ上げる → push → GitHub Actions「Androidアプリを作る」→ できた AAB を署名して Play に上げる。
+- 注意：本番IDのリリース版を自分の端末に入れたときは、広告をタップし続けない（無効なクリックとして AdMob のアカウントが止められることがある）。確かめるときは AdMob の管理画面で自分の端末を「テストデバイス」に登録する。
+
+### 3-2. app-ads.txt（設置済み）
+- **設置済み**（2026-11-28、CEO）：**https://fullmoonsatoshi-sudo.github.io/app-ads.txt**（リポジトリ `fullmoonsatoshi-sudo/fullmoonsatoshi-sudo.github.io` のいちばん上の階層）。中身：
   ```
-  google.com, pub-XXXXXXXXXXXXXXXX, DIRECT, f08c47fec0942fa0
+  google.com, pub-3267026111299066, DIRECT, f08c47fec0942fa0
   ```
-- 手順：GitHub で `fullmoonsatoshi-sudo.github.io` というリポジトリを作る（無ければ。公開・main ブランチ）→「Add file → Create new file」で `app-ads.txt` を作って上の1行を書いて保存 → 数分後に上のURLで開けることを確かめる。
-- Play Console の「ストアの掲載情報 → 連絡先 → ウェブサイト」に `https://fullmoonsatoshi-sudo.github.io` を入れる（AdMob はこのサイトの直下の app-ads.txt を見にいく）。
+- Play Console の「ストアの掲載情報 → 連絡先 → ウェブサイト」に **`https://fullmoonsatoshi-sudo.github.io`** を入れる（AdMob はこのサイトの直下の app-ads.txt を見にいく。ここが違うと確認が通らない）。
+- 確認が始まるのは、Play で公開して AdMob のアプリをストア掲載にリンクしたあと（3-3）。
 
 ### 3-3. Play で公開したあと：AdMob のアプリを Play のストア掲載にリンクする（オーナー）
 app-ads.txt の確認は、AdMob のアプリが **Play のストア掲載とリンクされてから** 始まる。リンクできるのは Play で公開されたあと（クローズドテストの間は検索に出ないことがある）。

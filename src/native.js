@@ -3,7 +3,7 @@
 // ・Android の戻るボタン・アプリに戻ったとき
 // ・広告（AdMob：@capacitor-community/admob）：同意（UMP）・バナー・リワード
 // プラグインは window.Capacitor（アプリが入れる capacitor.js）から使う。イベント名などはプラグインの定義どおりの文字。
-import { ADS, IS_TEST_ADS } from './ads-config.js';
+import { adsFor, isTestAds } from './ads-config.js';
 
 const Cap = window.Capacitor;
 const reg = name => Cap.registerPlugin(name);
@@ -34,6 +34,18 @@ export function onResume(handler) { App.addListener('resume', handler); }
 export function exitApp() { App.exitApp(); }
 
 // ---------- 広告 ----------
+// 使うID：ビルドの種類ごとにアプリに入る ads-build.json（デバッグ版 test／リリース版 production）で選ぶ。読めなければテスト用
+let ADS = adsFor('test'), IS_TEST_ADS = true, adsMode = 'test';
+async function loadAdsMode() {
+  try {
+    const r = await fetch('ads-build.json', { cache: 'no-store' });
+    if (r.ok) { const j = await r.json(); adsMode = j && j.mode === 'production' ? 'production' : 'test'; }
+  } catch { /* 無ければテスト用 */ }
+  ADS = adsFor(adsMode); IS_TEST_ADS = isTestAds(ADS);
+  ss.set('mode', adsMode); // 確認用（エミュレーターでの確認がデバッグ版＝テスト用を確かめる）
+  console.info(`広告：${adsMode === 'production' ? '本番' : 'テスト用'}のID（${ADS.appId.split('~')[0]}）`);
+}
+export const adsInfo = () => ({ mode: adsMode, banner: ADS.banner, rewarded: ADS.rewarded });
 const GAP = 16; // バナーと下のタブの間のすき間（押し間違いを防ぐ。すき間は style.css で背景色に塗る）
 // プライバシーポリシーを開いて戻ると画面（ページ）が読み直されるが、広告の部品（ネイティブ）はそのまま残っている。
 // 初期化・同意の確認・バナーの作成を二重にしないよう、済んだことをこのページの外（sessionStorage：アプリを終了すると消える）に覚えておく
@@ -82,6 +94,7 @@ export function setBannerWanted(want) { ads.want = !!want; return syncBanner(); 
 export function initAds() {
   if (ads.init) return ads.init;
   ads.init = (async () => {
+    await loadAdsMode();
     if (!ss.get('initialized')) {
       let canRequest = true;
       try {
