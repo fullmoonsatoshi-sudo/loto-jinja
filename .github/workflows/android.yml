@@ -78,7 +78,7 @@ jobs:
             --notes "Capacitor のネイティブ版。debug.apk は実機確認用（デバッグ署名）。release-unsigned.aab / .apk は署名前（Play には本番の鍵で署名したものを上げる）。emulator-* はエミュレーターでの確認結果。"
           gh release upload "$tag" out/* --clobber
           # 以前の形式（API の番号なし）のエミュレーター画面を消す（今は emulator-api<番号>-* の形で置く）
-          gh api "repos/${{ github.repository }}/releases/tags/$tag" --jq '.assets[] | select(.name | test("^emulator-[0-9]|^emulator-(summary|logcat)")) | .id' | while read id; do gh api -X DELETE "repos/${{ github.repository }}/releases/assets/$id"; done
+          gh api "repos/${{ github.repository }}/releases/tags/$tag" --jq '.assets[] | select(.name | test("^emulator-[0-9]|^emulator-(summary|logcat)|^env\\.txt$")) | .id' | while read id; do gh api -X DELETE "repos/${{ github.repository }}/releases/assets/$id"; done
 
   emulator:
     # エミュレーターでデバッグ APK を起動し、同意 → ホーム → 神託（テスト広告 → 3回分）→ マイ番号 → 設定 → プライバシーポリシーと戻る → 戻るボタン

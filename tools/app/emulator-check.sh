@@ -41,6 +41,6 @@ if grep -E "E/Capacitor/Console" "$LOG" | grep -v "Error injecting safe area CSS
   echo "JS のエラーがありました"; cat "$OUT/jserr.txt"; code=1
 fi
 { echo; echo "logcat：クラッシュ $(wc -l < "$OUT/crash.txt" 2>/dev/null || echo 0) 行、JS エラー（Capacitor/Console の E）$(wc -l < "$OUT/jserr.txt" 2>/dev/null || echo 0) 行"; echo "終了コード：$code"; } >> "$SUM"
-rm -f "$OUT/crash.txt" "$OUT/jserr.txt"
+rm -f "$OUT/crash.txt" "$OUT/jserr.txt" "$OUT/env.txt" "$OUT/live.txt"  # 途中のファイルはリリースに置かない
 cat "$SUM"
 exit $code
