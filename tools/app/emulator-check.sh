@@ -26,7 +26,7 @@ adb logcat -c
 adb logcat -v time > "$OUT/live.txt" 2>/dev/null &
 LOGPID=$!
 adb shell am start -n "$PKG/.MainActivity"
-timeout 1500 node tools/app/emulator-check.mjs "$OUT" "$PKG"
+timeout 1200 node tools/app/emulator-check.mjs "$OUT" "$PKG"
 code=$?
 kill $LOGPID 2>/dev/null || true
 timeout 120 adb logcat -d -v time > "$LOG" || echo "logcat を読めませんでした（エミュレーターが応答しない）" >> "$SUM"

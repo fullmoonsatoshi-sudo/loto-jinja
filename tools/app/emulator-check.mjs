@@ -13,6 +13,8 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 const lines = [];
 let failed = 0;
 const note = s => { console.log(s); lines.push(s); };
+// 時間切れで止められたときも、そこまでの結果を残す
+process.on('SIGTERM', () => { lines.push('NG  時間切れで止めました（エミュレーターが応答しない・操作が進まない）'); try { writeSummary(); } catch { /* 書けない */ } process.exit(1); });
 const check = (name, ok, extra = '') => { note(`${ok ? 'OK' : 'NG'}  ${name}${extra ? `（${extra}）` : ''}`); if (!ok) failed++; };
 let shotNo = 0;
 // 画面を撮る。エミュレーターが重いときは撮れないことがあるので、3回まで試し、撮れなくても操作は続ける
@@ -31,16 +33,20 @@ let ws, msgId = 0;
 const pending = new Map(), jsErrors = [], consoleLog = [];
 async function connect() {
   try { ws?.close(); } catch { /* 閉じている */ }
+  let lastErr = '';
   for (let i = 0; i < 90; i++) {
-    const sock = (adb('shell', 'cat', '/proc/net/unix').match(/@(webview_devtools_remote_\d+)/) || [])[1];
+    // 開発者ツールの窓口の名前：/proc/net/unix から探す。読めない版では、アプリのプロセス番号から作る
+    let sock = null;
+    try { sock = (adb('shell', 'cat', '/proc/net/unix').match(/@(webview_devtools_remote_\d+)/) || [])[1]; } catch (e) { lastErr = e.message; }
+    if (!sock) { try { const pid = adb('shell', 'pidof', PKG).trim().split(/\s+/)[0]; if (pid) sock = `webview_devtools_remote_${pid}`; } catch (e) { lastErr = e.message; } }
     if (sock) {
-      adb('forward', 'tcp:9222', `localabstract:${sock}`);
       try {
-        const list = await (await fetch('http://127.0.0.1:9222/json')).json();
+        adb('forward', 'tcp:9222', `localabstract:${sock}`);
+        const list = await (await fetch('http://127.0.0.1:9222/json', { signal: AbortSignal.timeout(5000) })).json();
         const page = list.find(p => p.type === 'page' && /localhost/.test(p.url));
         if (page) {
           ws = new WebSocket(page.webSocketDebuggerUrl);
-          await new Promise((res, rej) => { ws.onopen = res; ws.onerror = rej; });
+          await new Promise((res, rej) => { ws.onopen = res; ws.onerror = rej; setTimeout(() => rej(new Error('WebSocket が開きません')), 10000); });
           // 接続が切れたら（アプリが終了した等）、待っている呼び出しをすべて失敗にする
           ws.onclose = () => { for (const [, f] of pending) f({ closed: true }); pending.clear(); };
           ws.onmessage = ev => {
@@ -56,11 +62,12 @@ async function connect() {
           await cdp('Runtime.enable');
           return page.url;
         }
-      } catch { /* まだ用意できていない */ }
+      } catch (e) { lastErr = e.message; /* まだ用意できていない */ }
     }
+    if (i % 15 === 14) note(`WebView に接続を試しています（${i + 1}回目：${sock || '窓口が見つからない'}／${lastErr}）`);
     await sleep(1000);
   }
-  throw new Error('WebView に接続できませんでした');
+  throw new Error(`WebView に接続できませんでした（${lastErr}）`);
 }
 const cdp = (method, params = {}) => new Promise((res, rej) => {
   if (!ws || ws.readyState !== 1) return rej(new Error('WebView との接続が切れました'));
@@ -303,8 +310,11 @@ if (jsErrors.some(e => e && KNOWN.test(e))) note('参考：Capacitor 本体の�
 check('JS のエラー（例外・console.error）が無い', errs.length === 0, errs.slice(0, 5).join(' ／ '));
 note('--- console（warn/info/log の一部） ---');
 consoleLog.slice(0, 60).forEach(l => lines.push(l));
-let envLine = '';
-try { envLine = fs.readFileSync(`${OUT}/env.txt`, 'utf8').trim(); fs.unlinkSync(`${OUT}/env.txt`); } catch { /* 無い */ }
-fs.writeFileSync(`${OUT}/emulator-${TAG}-summary.txt`, `エミュレーターでの確認（${new Date().toISOString()}）${envLine ? `\n端末：${envLine}` : ''}\n${lines.join('\n')}\n`);
+function writeSummary() {
+  let envLine = '';
+  try { envLine = fs.readFileSync(`${OUT}/env.txt`, 'utf8').trim(); fs.unlinkSync(`${OUT}/env.txt`); } catch { /* 無い */ }
+  fs.writeFileSync(`${OUT}/emulator-${TAG}-summary.txt`, `エミュレーターでの確認（${new Date().toISOString()}）${envLine ? `\n端末：${envLine}` : ''}\n${lines.join('\n')}\n`);
+}
+writeSummary();
 try { ws?.close(); } catch { /* 閉じている */ }
 process.exit(failed ? 1 : 0);
