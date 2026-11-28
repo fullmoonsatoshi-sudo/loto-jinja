@@ -83,6 +83,7 @@ function syncBanner() {
       await AdMob.hideBanner();
       ads.shown = false;
     }
+    ss.set('bannerShown', ads.shown); // 確認用（エミュレーターでの確認がダイアログ中に隠れていることを確かめる）
     applySpace();
   }).catch(e => console.warn('バナー広告：', e && e.message));
   return bannerQueue;

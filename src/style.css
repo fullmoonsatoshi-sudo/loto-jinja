@@ -309,3 +309,5 @@ a.tap-link { display: inline-flex; align-items: center; min-height: 44px; paddin
 /* アプリ：バナー広告とタブの間のすき間（16dp）を背景色で埋め、下の内容が透けて見えないようにする。
    広告の高さ＋すき間（--ad-space）の帯をタブのすぐ上に敷く（バナーはその上に重なって表示される）。Web 版では --ad-space が無いので高さ0 */
 html.in-app body::after { content: ""; position: fixed; left: 0; right: 0; bottom: calc(var(--tab-h) + env(safe-area-inset-bottom)); height: var(--ad-space, 0px); background: var(--paper); z-index: 9; pointer-events: none; }
+/* アプリ：ボタンなどをタップしたときに出る青い四角（タップのハイライト）を出さない（Web 版はブラウザの標準のまま） */
+html.in-app, html.in-app * { -webkit-tap-highlight-color: transparent; }

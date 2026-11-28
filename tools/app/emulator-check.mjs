@@ -189,6 +189,12 @@ async function main() {
   shot('oracle');
   await tap('#doOracle');
   check('神託：残り0回で押すと「広告を見ると神託を3回いただけます」の確認', await waitFor("document.querySelector('#confirm[open]')?.textContent.includes('広告を見ると神託を3回いただけます')", 5000));
+  // 確認ダイアログの間はバナーが隠れていること（アプリの記録と、画面の情報＝広告の WebView が無いことの両方で）
+  const hidden = await waitFor("sessionStorage.getItem('lotojinja.ads.bannerShown') === 'false'", 8000);
+  await sleep(1000);
+  let adVisible = null;
+  try { adb('shell', 'uiautomator', 'dump', '/sdcard/ui.xml'); const v = webviewsIn(adb('shell', 'cat', '/sdcard/ui.xml')); adVisible = v.slice(1).some(x => x.y2 - x.y1 < 400 && x.y1 > (wv.y2 - wv.y1) * 0.6); } catch { /* 読めない */ }
+  check('確認ダイアログの間はバナー広告が隠れる', hidden && adVisible !== true, `アプリの記録 ${hidden ? '隠れた' : '出たまま'}・画面の情報 ${adVisible === null ? '読めず' : adVisible ? '広告あり' : '広告なし'}`);
   shot('oracle-confirm');
   await tap('#confirm [data-ans=yes]');
   // 広告の画面（AdActivity）が出るのを待つ

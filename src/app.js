@@ -505,6 +505,7 @@ async function oracleWithAd() {
   o.adNote = '';
   // 確認ダイアログからリワード広告が終わるまでは、バナーを出し直さない（ダイアログが閉じた瞬間に出てしまわないように）
   o.adFlow = true;
+  updateBanner(); // 確認ダイアログが開く前に隠し始める（端末が遅くてもダイアログ中に出ていないように）
   try { await oracleWithAdInner(o); } finally { o.adFlow = false; updateBanner(); }
 }
 async function oracleWithAdInner(o) {
