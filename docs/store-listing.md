@@ -4,8 +4,9 @@
 - アプリ名（30字以内）：当たれ！ロト神社 ～宝くじ当せん番号～
 - パッケージ名：io.github.fullmoonsatoshisudo.lotojinja
 - カテゴリ：エンターテイメント
-- 連絡先メール：（オーナーが Play Console で入力）
-- プライバシーポリシーURL：https://fullmoonsatoshi-sudo.github.io/loto-jinja/privacy.html
+- 連絡先メール：llciris0329@gmail.com（ストアに公開される。プライバシーポリシーの問い合わせ先と同じ）
+- プライバシーポリシーURL（Play に登録する）：**https://sites.google.com/view/lotojinja-privacy**（Google サイトで公開）
+  - 予備：https://fullmoonsatoshi-sudo.github.io/loto-jinja/privacy.html（アプリの中に入っているものと同じ内容。Google サイトの内容もこれとそろえておく）
 - 料金：無料（広告あり：AdMob のバナー広告・リワード広告。アプリ内課金なし）
 
 ## 簡単な説明（80字以内）

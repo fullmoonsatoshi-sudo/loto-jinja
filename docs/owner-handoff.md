@@ -10,7 +10,7 @@
 | 署名の鍵とパスワード（**絶対に無くさない・人に渡さない**。TWA 版と同じ鍵を使う） | 外付けHDD `secrets/` |
 | ストア用の画像（アイコン・フィーチャーグラフィック・スクショ6枚） | `store/`、アイコンは `src/assets/icon-512.png` |
 | 説明文・データセーフティ・レーティングの回答案 | `docs/store-listing.md`（広告あり・広告IDありに更新済み） |
-| プライバシーポリシー | https://fullmoonsatoshi-sudo.github.io/loto-jinja/privacy.html（広告・公式サイトへの通信を追記済み） |
+| プライバシーポリシー | **Play に登録する URL：https://sites.google.com/view/lotojinja-privacy**（Google サイト）。予備（アプリの中に入っているものと同じ内容）：https://fullmoonsatoshi-sudo.github.io/loto-jinja/privacy.html（広告・公式サイトへの通信・問い合わせメールを記載。内容を変えるときは両方そろえる） |
 | エミュレーターで動かしたときの画面 | リリースの添付ファイル `emulator-api34-NN-*.png`・`emulator-api35-NN-*.png`・`emulator-api36-NN-*.png`（Android 14・15・16）と、それぞれの `emulator-api<番号>-summary.txt`・`emulator-api<番号>-logcat.txt` |
 
 ## 広告のID（★ 2026-11-28 に設定済み）
@@ -25,9 +25,10 @@
    - https://play.google.com/console で登録。登録料 25ドル、本人確認（身分証）があります。種類は「個人」で大丈夫です。
 2. **アプリを作成**：アプリ名「当たれ！ロト神社 ～宝くじ当せん番号～」、無料、アプリ（ゲームではない）。
 3. **掲載情報の入力**：`store-listing.md` の文章と、`store/` の画像をそのまま使えます。
+   - **連絡先の「メールアドレス」に `llciris0329@gmail.com` を入れる**（ストアに公開されます。プライバシーポリシーの問い合わせ先と同じ）。
    - **連絡先の「ウェブサイト」に `https://fullmoonsatoshi-sudo.github.io` を入れる**（必須。AdMob はこのサイトの直下の app-ads.txt（設置済み）を見にいきます。ここが空・違う URL だと確認が通りません）。
 4. **「アプリのコンテンツ」の質問**（審査で見られる項目。回答案は `store-listing.md`）
-   - プライバシーポリシー（URL）
+   - プライバシーポリシー（URL）：`https://sites.google.com/view/lotojinja-privacy`
    - **広告：「はい、広告を含みます」**
    - **広告ID：「はい、使用します」**（用途：広告。AdMob が使う）
    - アプリのアクセス権：すべての機能に制限なし
