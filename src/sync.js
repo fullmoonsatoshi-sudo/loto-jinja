@@ -4,8 +4,8 @@
 // ・取り込む回は検査する（回の連続・抽せん日どおりの日付と曜日・抽せん時刻を過ぎていること・数字の範囲・ナンバーズ3と4の回と日付の一致）
 // ・公式と予備が食い違えば公式を優先する（予備は、公式から入った回と1つでも違えば使わない）
 // ・取り込んだ回は端末に保存する（同梱データより新しい回と、同梱データと違う回だけ）
-// ・当せん金・キャリーオーバーが欠けている過去の回は、公式の回別CSV（URLは回の番号で決まる）を少しずつ読んで補う（fillPast）。
-//   新しい回の取り込みが先で、余った枠で読む。画面で見ている回が先、そのほかは新しい回から古い回へ
+// ・当せん金が欠けている過去の回は、画面で見ている回（結果一覧で表示中・マイ番号に登録した回）だけ、公式の回別CSV（URLは回の番号で決まる）で補う（fillPast）。
+//   新しい回の取り込みが先で、余った枠で読む。裏で全履歴を埋めることはしない（欠けている過去の回は、会社側でまとめて同梱データに入れる：tools/bulk/）
 // 通信・保存・時刻は deps で受け取る（テストで差し替える）。
 //   deps.get(url, type)：type 'sjis'（公式CSV）→ { status, text, maxAge }、'json'（予備）→ { status, text }
 //   deps.storage：{ get(key), set(key, value) }（値は JSON にできるもの）
@@ -25,10 +25,10 @@ export const RECHECK_MS = 10 * 60 * 1000; // 結果待ちの回があるとき�
 export const MAX_STORED = 1500;        // 端末に保存する回の上限（くじごと。同梱データより新しい回だけなので、ふつうはずっと少ない）
 // 過去の回の補完（fillPast）
 export const FILL_MAX = 10;                 // 1回の取り込みで読む回別CSVの上限（くじの組ごと。新しい回の取り込みで読んだ分も数える）
-export const FILL_GAP_MS = 5 * 60 * 1000;   // 裏での補完は、前回の補完から5分あける
-export const FILL_PRIORITY_GAP_MS = 15 * 1000; // 画面で見ている回の補完は、前回の補完から15秒あける
+export const FILL_PRIORITY_GAP_MS = 15 * 1000; // 見ている回の補完は、前回の補完から15秒あける
 export const FILL_DELAY_MS = 500;           // 続けて読むときの間（0.5秒）
 export const RETRY_MS = [10 * 60e3, 60 * 60e3, 6 * 3600e3, 24 * 3600e3, 7 * 24 * 3600e3]; // 一時的な失敗のあと、次に読むまでの間（1回目・2回目…。5回目からは1週間おき）
+export const UNSAVED_RETRY_MS = 24 * 3600e3; // 補った回を端末に保存できなかったとき、その回を読み直すまでの間（毎回同じ回を読まない）
 export const MAX_FORMAT_TRIES = 5;          // 形式の違い（読めない中身）がこの回数続いたら、その回はあきらめる
 export const RECENT_404_DAYS = 7;           // 抽せんから7日以内の回の404は、まだ公開前かもしれないので一時的な失敗として扱う
 const metaKey = group => `sync.meta.${group}`;
@@ -153,8 +153,14 @@ export function loadStored(kind, bundled, storage) {
   const ok = list.filter(d => { try { checkNumbers(kind, d); return true; } catch { return false; } });
   return mergeDraws(bundled, ok);
 }
+// 保存できたかを返す（書いたあと読み直して確かめる。容量オーバーなどで黙って失敗する保存場所もあるため）
 export function saveStored(kind, bundled, merged, storage) {
-  try { storage.set(drawsKey(kind), { v: 1, draws: storedPart(bundled, merged, kind) }); } catch { /* 保存できなくても動く（次に開いたとき取り直す） */ }
+  const part = storedPart(bundled, merged, kind);
+  try {
+    storage.set(drawsKey(kind), { v: 1, draws: part });
+    const back = storage.get(drawsKey(kind));
+    return !!back && back.v === 1 && Array.isArray(back.draws) && back.draws.length === part.length;
+  } catch { return false; } /* 保存できなくても動く */
 }
 
 // ---------- 取り込む時期 ----------
@@ -315,49 +321,62 @@ export function lacksPrize(kind, d) {
   if (!d.winners || !d.prizes) return true;
   return (kind === 'loto6' || kind === 'loto7') && d.carryover == null;
 }
-// 補完の記録（端末に保存）：{ v: 1, last: 前回読んだ時刻, none: [公式に無い回], bad: [形式が違い続けてあきらめた回・数字が手元と違う回], retry: { 回: [失敗した回数, 次に読んでよい時刻] } }
+// 補完の記録（端末に保存）：{ v: 1, last: 前回読んだ時刻, none: [公式に無い回], bad: [形式が違い続けてあきらめた回・数字が手元と違う回],
+//   retry: { 回: [失敗した回数, 次に読んでよい時刻] }, hold: [続けて失敗した回数, 組ごと次に読んでよい時刻] | null（403・通信エラーのとき） }
+const emptyFill = () => ({ v: 1, last: 0, none: [], bad: [], retry: {}, hold: null });
 export function loadFillState(group, storage) {
   let st = null;
   try { st = storage.get(fillKey(group)); } catch { /* 読めなければ初めから */ }
   const ints = a => (Array.isArray(a) ? a.filter(Number.isInteger) : []);
-  if (!st || st.v !== 1) return { v: 1, last: 0, none: [], bad: [], retry: {} };
+  if (!st || st.v !== 1) return emptyFill();
   const retry = {};
   if (st.retry && typeof st.retry === 'object') for (const [n, x] of Object.entries(st.retry)) if (Array.isArray(x) && x.length === 2 && x.every(Number.isFinite)) retry[n] = x;
-  return { v: 1, last: Number.isFinite(st.last) ? st.last : 0, none: ints(st.none), bad: ints(st.bad), retry };
+  const hold = Array.isArray(st.hold) && st.hold.length === 2 && st.hold.every(Number.isFinite) ? st.hold : null;
+  return { v: 1, last: Number.isFinite(st.last) ? st.last : 0, none: ints(st.none), bad: ints(st.bad), retry, hold };
 }
 // 画面に出す状態：'none'（公式に当せん金のデータが無い）／'bad'（読めない・手元と違う）／'retry'（一時的に読めず、あとでまた読む）／'pending'（これから読む）
-export function fillStatus(group, n, storage) {
+export function fillStatus(group, n, storage, now = Date.now()) {
   const st = loadFillState(group, storage);
   if (st.none.includes(n)) return 'none';
   if (st.bad.includes(n)) return 'bad';
-  if (st.retry[n]) return 'retry';
+  if (st.retry[n] || (st.hold && st.hold[1] > now)) return 'retry';
   return 'pending';
 }
-// 欠けている過去の回を、公式の回別CSVから補う。draws（くじ → 配列）を書きかえる。
-// opt：{ priority: [回]（画面で見ている回。先に読む）, used: この取り込みですでに読んだ回別CSVの数, force: 間隔を守らない（テスト用） }
-// 戻り値：{ filled: 補った回の数, reads: 読んだ数, left: まだ欠けていて、これから読む回の数, skipped? }
+// 見ている回のうち、補完で読む候補（欠けていて、公式に無い・あきらめた回ではなく、手元の最新回でない）
+function fillCandidates(group, draws, st, priority) {
+  const kinds = GROUPS[group];
+  const lastN = Math.min(...kinds.map(k => draws[k].at(-1).n)); // 手元の最新回は、一覧を読むときに確かめる（needsConfirm）ので除く
+  const byN = Object.fromEntries(kinds.map(k => [k, new Map(draws[k].map((d, i) => [d.n, i]))]));
+  const none = new Set(st.none), bad = new Set(st.bad);
+  return [...new Set((priority || []).filter(Number.isInteger))].sort((a, b) => b - a)
+    .filter(n => n < lastN && !none.has(n) && !bad.has(n) && kinds.every(k => byN[k].has(n)) && kinds.some(k => lacksPrize(k, draws[k][byN[k].get(n)])));
+}
+// 補完で今読むものがあるか、無ければ次に読めるようになる時刻（読むものが無くなったら null）。通信も写しもしないで決める
+export function fillPlan(group, draws, storage, priority, now) {
+  const t = now.getTime(), st = loadFillState(group, storage);
+  const cand = fillCandidates(group, draws, st, priority);
+  if (!cand.length) return { due: false, nextAt: null, cand: [] };
+  if (st.hold && st.hold[1] > t) return { due: false, nextAt: st.hold[1], cand }; // 組ごと止めている間は読まない
+  const ready = cand.filter(n => !st.retry[n] || st.retry[n][1] <= t);
+  if (!ready.length) return { due: false, nextAt: Math.min(...cand.map(n => st.retry[n][1])), cand }; // どれも取り直し待ち
+  const at = (st.last || 0) + FILL_PRIORITY_GAP_MS;
+  return at <= t ? { due: true, nextAt: t, cand } : { due: false, nextAt: at, cand };
+}
+// 見ている回（priority）のうち欠けている回を、公式の回別CSVから補う。draws（くじ → 配列）を書きかえる。
+// opt：{ priority: [回], used: この取り込みですでに読んだ回別CSVの数 }
+// 戻り値：{ filled: 補った回の数, filledNs: [補った回], reads: 読んだ数, nextAt: 次に読めるようになる時刻（無ければ null）, skipped? }
 export async function fillPast(group, draws, deps, opt = {}) {
-  const kinds = GROUPS[group], t = deps.now().getTime();
+  const kinds = GROUPS[group], now = deps.now(), t = now.getTime();
+  const plan = fillPlan(group, draws, deps.storage, opt.priority, now);
+  if (!plan.due) return { filled: 0, filledNs: [], reads: 0, nextAt: plan.nextAt, skipped: 'recent' };
   const st = loadFillState(group, deps.storage);
   const none = new Set(st.none), bad = new Set(st.bad);
   const idx = Object.fromEntries(kinds.map(k => [k, new Map(draws[k].map((d, i) => [d.n, i]))]));
-  const lastN = Math.min(...kinds.map(k => draws[k].at(-1).n)); // 手元の最新回は、一覧を読むときに確かめる（needsConfirm）ので除く
-  const lacking = n => n < lastN && kinds.every(k => idx[k].has(n)) && kinds.some(k => lacksPrize(k, draws[k][idx[k].get(n)])) && !none.has(n) && !bad.has(n);
-  const ready = n => !st.retry[n] || st.retry[n][1] <= t;
-  // 候補：画面で見ている回（新しい順）→ そのほかを新しい回から古い回へ
-  const prio = [...new Set((opt.priority || []).filter(Number.isInteger))].sort((a, b) => b - a).filter(lacking);
-  const countLeft = () => draws[kinds[0]].reduce((c, d) => c + (lacking(d.n) ? 1 : 0), 0);
-  const since = t - (st.last || 0);
-  const bgOk = opt.force || since >= FILL_GAP_MS, prioOk = opt.force || (prio.length > 0 && since >= FILL_PRIORITY_GAP_MS);
-  if (!bgOk && !prioOk) return { filled: 0, reads: 0, left: countLeft(), skipped: 'recent' };
   let budget = Math.max(0, FILL_MAX - (opt.used || 0));
-  const queue = prio.filter(ready);
-  if (bgOk) for (let i = draws[kinds[0]].length - 1; i >= 0 && queue.length < budget; i--) {
-    const n = draws[kinds[0]][i].n;
-    if (lacking(n) && ready(n) && !queue.includes(n)) queue.push(n);
-  }
+  const queue = plan.cand.filter(n => !st.retry[n] || st.retry[n][1] <= t);
   const sleep = deps.sleep || (ms => new Promise(r => setTimeout(r, ms)));
-  let filled = 0, reads = 0;
+  const filledNs = [];
+  let reads = 0;
   for (const n of queue) {
     if (budget <= 0) break;
     if (reads) await sleep(FILL_DELAY_MS);
@@ -367,13 +386,22 @@ export async function fillPast(group, draws, deps, opt = {}) {
     catch (e) {
       const date = draws[kinds[0]][idx[kinds[0]].get(n)].date;
       const old = t - Date.parse(`${date}T00:00:00+09:00`) > RECENT_404_DAYS * 86400e3;
-      if (e.why === 'http' && (e.status === 404 || e.status === 410) && old) { none.add(n); delete st.retry[n]; continue; } // 公式に無い：二度と読まない
-      const tries = (st.retry[n]?.[0] || 0) + 1;
-      if (e.why === 'format' && tries >= MAX_FORMAT_TRIES) { bad.add(n); delete st.retry[n]; continue; }
-      st.retry[n] = [tries, t + RETRY_MS[Math.min(tries, RETRY_MS.length) - 1]];
-      if (e.why === 'format') continue;
-      break; // 403・通信できない：公式が読めない状態なので、この回の補完はここでやめる（ほかの回で読み直さない）
+      if (e.why === 'http' && (e.status === 404 || e.status === 410)) {
+        st.hold = null;
+        if (old) { none.add(n); delete st.retry[n]; continue; } // 公式に無い：二度と読まない
+      }
+      if (e.why === 'format' || (e.why === 'http' && (e.status === 404 || e.status === 410))) { // 形式の違い・公開前かもしれない404：その回だけ間隔をあける
+        const tries = (st.retry[n]?.[0] || 0) + 1;
+        if (e.why === 'format' && tries >= MAX_FORMAT_TRIES) { bad.add(n); delete st.retry[n]; continue; }
+        st.retry[n] = [tries, t + RETRY_MS[Math.min(tries, RETRY_MS.length) - 1]];
+        continue;
+      }
+      // 403・通信エラーなど：公式が読めない状態なので、組ごと間隔をあける（続けば10分・1時間・6時間・1日・1週間）
+      const c = (st.hold?.[0] || 0) + 1;
+      st.hold = [c, t + RETRY_MS[Math.min(c, RETRY_MS.length) - 1]];
+      break;
     }
+    st.hold = null;
     delete st.retry[n];
     let any = false;
     for (const k of kinds) {
@@ -387,7 +415,7 @@ export async function fillPast(group, draws, deps, opt = {}) {
       try { checkNumbers(k, next); } catch { continue; }
       draws[k][i] = next; any = true;
     }
-    if (any) filled++;
+    if (any) filledNs.push(n);
     // 読めたのにまだ欠けている（数字が手元と違う・公式のCSVにその項目が無い）回は、二度と読まない
     if (kinds.some(k => lacksPrize(k, draws[k][idx[k].get(n)]))) {
       if (kinds.some(k => !same(core(draws[k][idx[k].get(n)]), core(got[k])))) bad.add(n); else none.add(n);
@@ -396,14 +424,21 @@ export async function fillPast(group, draws, deps, opt = {}) {
   if (reads) st.last = t;
   st.none = [...none].sort((a, b) => a - b); st.bad = [...bad].sort((a, b) => a - b);
   try { deps.storage.set(fillKey(group), st); } catch { /* 保存できなくても動く */ }
-  return { filled, reads, left: countLeft() };
+  return { filled: filledNs.length, filledNs, reads, nextAt: fillPlan(group, draws, deps.storage, opt.priority, now).nextAt };
+}
+// 補った回を端末に保存できなかったとき：その回は1日読み直さない（次に開いたとき、毎回同じ回を読みにいかない）
+function markUnsaved(group, ns, storage, t) {
+  if (!ns.length) return;
+  const st = loadFillState(group, storage);
+  for (const n of ns) st.retry[n] = [0, t + UNSAVED_RETRY_MS];
+  try { storage.set(fillKey(group), st); } catch { /* 保存できない */ }
 }
 
 // ---------- まとめ ----------
 const running = new Map();
 // 1つの一覧の単位（group）を取り込む。ctx：{ draws: くじ → 配列（書きかえる）, bundled: くじ → 同梱データ, force,
-//   fill: 過去の回の補完もする（アプリは true）, priority: [回]（画面で見ている回。補完で先に読む） }
-// 戻り値：{ group, skipped?, source: 'official'|'backup'|null, added, changed, filled, fillLeft, error? }
+//   fill: 見ている回の補完もする（アプリは true）, priority: [回]（画面で見ている回。補完で読む） }
+// 戻り値：{ group, skipped?, source: 'official'|'backup'|null, added, changed, filled, fillNextAt（次に補完で読めるようになる時刻。無ければ null）, saveFailed?, error? }
 export function syncGroup(group, ctx, deps) {
   if (running.has(group)) return running.get(group); // 同じものを同時に読まない
   const p = (async () => {
@@ -411,7 +446,9 @@ export function syncGroup(group, ctx, deps) {
     if (kinds.some(k => !ctx.draws[k] || !ctx.draws[k].length)) return { group, skipped: 'nodata', added: 0, changed: 0, filled: 0 };
     const meta = deps.storage.get(metaKey(group)) || {};
     const due = ctx.force || isDue(group, ctx.draws, meta, now);
-    if (!due && !ctx.fill) return { group, skipped: 'recent', added: 0, changed: 0, filled: 0, error: meta.error || null };
+    // 一覧を読む時期でなく、補完で今読むものも無ければ、写しも作らずに終わる
+    const plan = ctx.fill ? fillPlan(group, ctx.draws, deps.storage, ctx.priority, now) : null;
+    if (!due && !plan?.due) return { group, skipped: 'recent', added: 0, changed: 0, filled: 0, fillNextAt: plan ? plan.nextAt : null, error: meta.error || null };
     // 書きかえは写しで行い、検査を通ったものだけを戻す
     const work = Object.fromEntries(kinds.map(k => [k, ctx.draws[k].map(d => ({ ...d }))]));
     const res = { group, source: null, added: 0, changed: 0, filled: 0, error: null };
@@ -438,14 +475,16 @@ export function syncGroup(group, ctx, deps) {
     if (ctx.fill && !officialErr) {
       try {
         const f = await fillPast(group, work, deps, { priority: ctx.priority, used: info.reads || 0 });
-        res.filled = f.filled; res.fillLeft = f.left; res.fillReads = f.reads;
+        res.filled = f.filled; res.fillReads = f.reads; res.fillNextAt = f.nextAt; res.filledNs = f.filledNs;
       } catch (e) { res.fillError = e.message; }
-    }
+    } else if (ctx.fill) res.fillNextAt = plan?.nextAt ?? null;
     if (res.added || res.changed || res.filled) {
+      let saved = true;
       for (const k of kinds) {
         ctx.draws[k].splice(0, ctx.draws[k].length, ...work[k]);
-        if (ctx.bundled && ctx.bundled[k]) saveStored(k, ctx.bundled[k], ctx.draws[k], deps.storage);
+        if (ctx.bundled && ctx.bundled[k] && !saveStored(k, ctx.bundled[k], ctx.draws[k], deps.storage)) saved = false;
       }
+      if (!saved) { res.saveFailed = true; markUnsaved(group, res.filledNs || [], deps.storage, now.getTime()); }
     }
     if (due) deps.storage.set(metaKey(group), { checked: now.getTime(), source: res.source, error: res.error, maxAge: info.maxAge || 0, latest: info.latest || null });
     return res;

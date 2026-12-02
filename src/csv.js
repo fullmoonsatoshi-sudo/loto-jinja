@@ -28,13 +28,14 @@ export function officialCsvUrl(kind, n) {
 const half = s => String(s).replace(/[０-９]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0));
 const num = s => Number(half(s).replace(/[^\d]/g, '')) || 0;
 
-// 和暦（令和）・西暦のどちらでも YYYY-MM-DD にする
+// 和暦（令和・平成）・西暦のどちらでも YYYY-MM-DD にする（2019年4月までの回の公式CSVは平成で書かれている）
+const ERA = { 令和: 2018, 平成: 1988 };
 export function toIsoDate(text) {
   const t = half(text);
-  let m = t.match(/令和(\d+|元)年(\d{1,2})月(\d{1,2})日/);
+  let m = t.match(/(令和|平成)(\d+|元)年(\d{1,2})月(\d{1,2})日/);
   if (m) {
-    const y = 2018 + (m[1] === '元' ? 1 : Number(m[1]));
-    return `${y}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`;
+    const y = ERA[m[1]] + (m[2] === '元' ? 1 : Number(m[2]));
+    return `${y}-${m[3].padStart(2, '0')}-${m[4].padStart(2, '0')}`;
   }
   m = t.match(/(\d{4})年(\d{1,2})月(\d{1,2})日/) || t.match(/(\d{4})\/(\d{1,2})\/(\d{1,2})/);
   if (m) return `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`;
