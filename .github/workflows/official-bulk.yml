@@ -1,0 +1,64 @@
+# 同梱データの欠けている当せん金・キャリーオーバーを、公式（みずほ銀行）からまとめて1回だけ取る（手動で実行する）。
+# ・エミュレーターでデバッグ版のアプリを動かし、アプリ自身の通信（CapacitorHttp）で回別CSVを1件ずつ読む（1件ごとに1.2秒以上あける）。
+#   ストア版には何も足さない（tools/bulk/fetch-in-app.mjs は、デバッグ版だけで開いている WebView の開発者ツールの窓口から呼ぶ）
+# ・結果はリリース official-bulk の添付ファイル bulk-results-<実行番号>.jsonl.gz に置く。次の実行は、読み済みの回（200・404）を飛ばして続きから読む
+# ・同梱データに入れるのは手元で（node tools/bulk/apply.mjs）。回・日付・数字が完全に一致した回だけ、欠けている項目だけを入れる
+# mode：trial（各くじの第1回付近・中ほど・最近の回を数件ずつ）／full（欠けている回すべて。制限時間で区切り、続きは次の実行で）
+name: 公式の当せん金をまとめて取る
+on:
+  workflow_dispatch:
+    inputs:
+      mode: { description: 'trial か full', required: true, default: 'trial' }
+      minutes: { description: '読む時間の上限（分）', required: true, default: '240' }
+      apk_tag: { description: 'デバッグ版 APK を取るリリースのタグ', required: true, default: 'android-native-1.0.1-3' }
+permissions:
+  contents: write
+concurrency:
+  group: official-bulk
+  cancel-in-progress: false
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: デバッグ版 APK と前の結果を取る
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p apk prev
+          gh release download "${{ inputs.apk_tag }}" -p '*-debug.apk' -D apk
+          gh release download official-bulk -p 'bulk-results-*.jsonl.gz' -D prev || echo "前の結果なし"
+          ls -la apk prev
+          node tools/bulk/plan.mjs "${{ inputs.mode }}" prev > plan.json
+      - name: KVM を使えるようにする
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - name: エミュレーターでアプリの通信を使って読む
+        continue-on-error: true
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          cores: 4
+          ram-size: 4096M
+          disable-animations: true
+          emulator-options: -no-window -gpu swangle_indirect -noaudio -no-boot-anim -no-snapshot
+          script: bash tools/bulk/official-bulk.sh apk/*-debug.apk plan.json bulk-results-${{ github.run_number }}-${{ inputs.mode }}.jsonl ${{ inputs.minutes }}
+      - name: 結果をリリースに置く
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          f=bulk-results-${{ github.run_number }}-${{ inputs.mode }}.jsonl
+          [ -s "$f" ] || { echo "結果がありません"; exit 1; }
+          node -e "const r=require('fs').readFileSync('$f','utf8').trim().split('\n').map(JSON.parse);const c={};for(const x of r){const k=x.group+' '+x.status;c[k]=(c[k]||0)+1}console.log(r.length+'件',c)"
+          gzip -9 "$f"
+          gh release view official-bulk >/dev/null 2>&1 || gh release create official-bulk --prerelease --target "$GITHUB_SHA" --title "公式の当せん金（まとめて取った結果）" \
+            --notes "同梱データの欠けている当せん金・キャリーオーバーを、エミュレーターのアプリの通信で公式から読んだ結果（作業用）。node tools/bulk/apply.mjs で同梱データに入れる。"
+          gh release upload official-bulk "$f.gz" --clobber
