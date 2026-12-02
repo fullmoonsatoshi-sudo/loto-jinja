@@ -145,16 +145,24 @@ function drawNumsHtml(game, d, opts = {}) {
   if (t === 'numbers') return digitsHtml(d.main, opts);
   return ballsHtml(d.main, d.bonus, opts);
 }
+// 当せん金が無い回の案内。アプリは公式から取りにいくので、その状態を出す（sync.js の fillStatus）。Web 版は公式発表の案内だけ
+function prizeWaitText(game, d, short = false) {
+  if (!IS_APP) return short ? '当せん金は公式発表でご確認ください' : '当せん金は公式発表でご確認ください。';
+  const st = fillStatusOf(game, d.n);
+  if (st === 'none' || st === 'bad') return short ? '当せん金：公式サイトにデータがありません' : 'この回の当せん金は、公式サイトのデータにありませんでした。公式発表（宝くじ公式サイト）でご確認ください。';
+  if (st === 'retry' || syncFailedFor(game)) return short ? '当せん金を取得中…（あとで自動で取り直します）' : '当せん金を取得中…（いまは公式サイトから読めなかったので、時間をおいて自動で取り直します）';
+  return '当せん金を取得中…';
+}
 // 等級ごとの口数と当せん金。分からない回は案内だけ
 function prizeTableHtml(game, d) {
-  if (!d.prizes || !d.winners) return '<p class="note">当せん金は公式発表でご確認ください。</p>';
+  if (!d.prizes || !d.winners) return `<p class="note prize-wait">${prizeWaitText(game, d)}</p>`;
   const isNum = gtype(game) === 'numbers';
   const rows = isNum ? prizeKeys(game).map(k => [PRIZE_NAMES[k], d.winners[k], d.prizes[k]]) : d.prizes.map((p, i) => [`${i + 1}等`, d.winners[i], p]);
   return `<table class="prize"><thead><tr><th>${isNum ? '当せんの種類' : '等級'}</th><th>口数</th><th>1口あたり</th></tr></thead><tbody>${rows.map(([l, w, p]) => `<tr><td>${l}</td><td>${w.toLocaleString('ja-JP')}口</td><td>${prizeText(p)}</td></tr>`).join('')}</tbody></table>`;
 }
 // 結果一覧の1行に出す一番上の当せん
 function topPrizeHtml(game, x) {
-  if (!x.prizes || !x.winners) return '<div class="note m0">当せん金は公式発表でご確認ください</div>';
+  if (!x.prizes || !x.winners) return `<div class="note m0 prize-wait">${prizeWaitText(game, x, true)}</div>`;
   if (gtype(game) === 'numbers') return `<div class="note m0">ストレート ${x.winners.straight}口 ${prizeText(x.prizes.straight)}</div>`;
   return `<div class="note m0">1等 ${x.winners[0]}口 ${prizeText(x.prizes[0])}</div>`;
 }
@@ -179,6 +187,17 @@ function wireFallback(root = document) {
 // ---------- データ ----------
 // アプリでは、同梱データに端末に保存した回（公式・予備から取り込んだ回）を重ねる
 const appStore = { get: k => store.get(k, null), set: (k, v) => store.set(k, v) };
+let syncApi = null; // アプリ：読み込んだ sync.js（当せん金の補完の状態を画面に出すため）
+// 補完の状態（回 → 'none'|'bad'|'retry'|'pending'）。描くたびに保存場所を読み直さないよう、取り込みのたびに作り直す
+let fillCache = {};
+function fillStatusOf(game, n) {
+  if (!syncApi) return 'pending';
+  const group = syncApi.groupOf(game);
+  const st = (fillCache[group] ||= syncApi.loadFillState(group, appStore));
+  if (st.none.includes(n)) return 'none';
+  if (st.bad.includes(n)) return 'bad';
+  return st.retry[n] ? 'retry' : 'pending';
+}
 const loadingData = {};
 function loadData(game) {
   if (state.data[game]) return Promise.resolve(state.data[game]);
@@ -188,6 +207,7 @@ function loadData(game) {
     const json = await res.json();
     if (IS_APP) {
       const S = await syncMod;
+      syncApi = S;
       state.bundled[game] = json.draws;
       json.draws = S.loadStored(game, json.draws, appStore);
     }
@@ -199,16 +219,33 @@ function loadData(game) {
 // ---------- アプリ：新しい回の取り込み（起動時・ホームを開いたとき・アプリに戻ったとき・抽せん時刻を過ぎたとき） ----------
 // 選んでいるくじと、マイ番号に登録があるくじについて、公式（みずほ銀行）のCSVを直接読む（読めなければ予備）。
 // 読みにいく間隔は sync.js が守る（同じファイルを短時間に何度も読まない）
+// 当せん金・キャリーオーバーが欠けている過去の回も、公式の回別CSVから少しずつ補う（画面で見ている回が先。sync.js の fillPast）
 const syncFailed = {}; // 一覧の単位 → 公式・予備のどちらからも読めなかった
-let syncRunning = null;
+let syncRunning = null, syncAgain = false;
+// 画面で見ている回のうち、当せん金が無い回（補完で先に読む）：ホームの回・結果一覧で表示中の回・マイ番号に登録した回。
+// キャリーオーバーだけが無い回は、画面に出ない（ホームの最新回だけ）ので、ここには入れない（裏の補完で埋める）
+function visibleDraws(group) {
+  const S = syncApi, out = new Set();
+  if (!S) return [];
+  const noPrize = x => x && (!x.prizes || !x.winners);
+  if (S.groupOf(state.game) === group && state.data[state.game]) {
+    if (state.tab === 'history') histShownList().forEach(x => { if (noPrize(x)) out.add(x.n); });
+    else if (state.tab === 'home' && noPrize(draws().at(-1))) out.add(draws().at(-1).n);
+  }
+  for (const t of loadTickets()) {
+    if (S.groupOf(t.game) !== group || !state.data[t.game]) continue;
+    if (noPrize(state.data[t.game].draws.find(x => x.n === t.draw))) out.add(t.draw);
+  }
+  return [...out];
+}
 function syncNow() {
   if (!IS_APP) return Promise.resolve();
-  if (syncRunning) return syncRunning;
+  if (syncRunning) { syncAgain = true; return syncRunning; } // 取り込み中に見る回が変わったら、終わってからもう一度
   return (syncRunning = (async () => {
     const [S, N] = await Promise.all([syncMod, nativeMod]);
     const games = new Set([state.game, ...loadTickets().map(t => t.game)]);
     const groups = [...new Set([...games].map(S.groupOf))];
-    const changed = new Set();
+    const changed = new Set(), changed_fill = new Set(), fillLeft = new Set();
     let failChanged = false;
     for (const group of groups) {
       const kinds = S.GROUPS[group];
@@ -216,20 +253,48 @@ function syncNow() {
       const r = await S.syncGroup(group, {
         draws: Object.fromEntries(kinds.map(k => [k, state.data[k].draws])),
         bundled: Object.fromEntries(kinds.map(k => [k, state.bundled[k]])),
-      }, { get: N.nativeGet, storage: appStore, now: () => new Date() }).catch(e => ({ error: e.message, added: 0, changed: 0 }));
+        fill: true, priority: visibleDraws(group),
+      }, { get: N.nativeGet, storage: appStore, now: () => new Date() }).catch(e => ({ error: e.message, added: 0, changed: 0, filled: 0 }));
+      delete fillCache[group];
+      if (r.fillReads) { console.info(`当せん金の補完（${group}）：読んだ${r.fillReads}回・補った${r.filled}回・残り${r.fillLeft}回`); changed_fill.add(group); }
+      if (r.fillLeft > 0) fillLeft.add(group);
       const failed = !!r.error;
       if (failed !== !!syncFailed[group]) failChanged = true;
       syncFailed[group] = failed;
       const what = r.skipped ? `読み直さない（${r.skipped === 'recent' ? '前回の確認から間がない' : r.skipped}）` : `${r.source || '取得できず'}・追加${r.added}回・更新${r.changed}回${r.note ? `・${r.note}` : ''}`;
       if (r.error) console.warn(`取り込み（${group}）：${r.error}`); else console.info(`取り込み（${group}）：${what}`);
-      if (r.added || r.changed) kinds.forEach(k => changed.add(k));
+      if (r.added || r.changed || r.filled || changed_fill.has(group)) kinds.forEach(k => changed.add(k));
       if (r.added && kinds.includes(state.game)) toast(`${GAMES[state.game].name} 第${draws().at(-1).n}回の結果を取り込みました`);
     }
     armSyncTimer();
-    // 見ている画面に関係があれば描き直す（神託・お祈りの途中や、入力中は描き直さない）
+    armFillTimer(fillLeft);
+    // 見ている画面に関係があれば描き直す（神託・お祈りの途中や、入力中は描き直さない。結果一覧は一覧の部分だけ）
     const busy = state.oracle.praying || document.querySelector('.cutin') || document.activeElement?.id === 'histQ';
-    if ((changed.has(state.game) || failChanged) && !busy && state.tab !== 'oracle') render();
-  })().finally(() => { syncRunning = null; }));
+    if (changed.has(state.game) || failChanged) {
+      if (state.tab === 'history') renderHistList(false);
+      else if (!busy && state.tab !== 'oracle') render();
+    }
+  })().finally(() => {
+    syncRunning = null;
+    if (syncAgain) { syncAgain = false; setTimeout(() => syncNow(), 500); }
+  }));
+}
+// 欠けている回が残っていれば、開いている間は間隔をあけて続きを補う（見ている回が欠けていれば早めに）
+function armFillTimer(left) {
+  clearTimeout(armFillTimer.t);
+  if (!left.size || !syncApi) return;
+  const S = syncApi;
+  const seen = [...left].some(g => visibleDraws(g).some(n => {
+    const k = S.GROUPS[g][0], d = state.data[k]?.draws.find(x => x.n === n);
+    return d && d.n !== state.data[k].draws.at(-1).n && S.lacksPrize(k, d) && fillStatusOf(k, n) !== 'none' && fillStatusOf(k, n) !== 'bad';
+  }));
+  armFillTimer.t = setTimeout(() => syncNow(), (seen ? S.FILL_PRIORITY_GAP_MS : S.FILL_GAP_MS) + 2000);
+}
+// 結果一覧を開いた・もっと見る・検索したとき：表示中の回に当せん金の無い回があれば、少し待ってから取りにいく
+function requestFill() {
+  if (!IS_APP) return;
+  clearTimeout(requestFill.t);
+  requestFill.t = setTimeout(() => syncNow(), 400);
 }
 // 次の抽せん時刻を過ぎたら（少し待って）取り込みにいく
 function armSyncTimer() {
@@ -579,7 +644,7 @@ function renderMine() {
       const rank = winRank(state.game, r);
       const p = prizeOf(state.game, dr, r);
       if (rank && (!best || rank < best)) { best = rank; bestRes = r; bestAmount = p.amount; }
-      res = r ? `<span class="res win">${p.label}${type === 'numbers' ? '' : ' '}当せん！ ${p.amount ? yen(p.amount) : '（金額は公式発表で確認）'}</span>` : '<span class="res">はずれ</span>';
+      res = r ? `<span class="res win">${p.label}${type === 'numbers' ? '' : ' '}当せん！ ${p.amount ? yen(p.amount) : IS_APP && (!dr.prizes || !dr.winners) && !['none', 'bad'].includes(fillStatusOf(state.game, dr.n)) ? '（当せん金を取得中…）' : '（金額は公式発表で確認）'}</span>` : '<span class="res">はずれ</span>';
       if (type === 'bingo') {
         const ls = bingoLines(t.nums, dr.main);
         balls = boardHtml(t.nums, { small: true, hits: bingoHits(t.nums, dr.main), lines: ls });
@@ -700,12 +765,19 @@ function renderHistory() {
   renderHistList();
 }
 // 検索のたびに入力欄は作り直さず、一覧だけを書きかえる
-function renderHistList() {
-  const box = $('#histList'); if (!box) return;
+function histFiltered() {
   const q = state.histQuery;
   let list = [...draws()].reverse();
   if (q) list = list.filter(x => String(x.n).includes(q)).sort((a, b) => (String(b.n) === q) - (String(a.n) === q) || b.n - a.n);
+  return list;
+}
+const histShownList = () => histFiltered().slice(0, state.histShown);
+// wantFill：当せん金の無い回が表示されていれば取りにいく（取り込みのあとの描き直しでは、取り込み側が続きを決めるので false）
+function renderHistList(wantFill = true) {
+  const box = $('#histList'); if (!box) return;
+  const list = histFiltered();
   const shown = list.slice(0, state.histShown);
+  if (wantFill && IS_APP && shown.some(x => !x.prizes || !x.winners)) requestFill();
   box.innerHTML = `<ul class="hist">${shown.map(x => `<li><div class="meta"><b>第${x.n}回</b><span>${fmtDate(x.date)}</span></div>${drawNumsHtml(state.game, x, { small: true })}${topPrizeHtml(state.game, x)}</li>`).join('') || '<li class="muted">見つかりませんでした</li>'}</ul>
     ${list.length > shown.length ? `<button type="button" class="btn sub mt16" id="more">もっと見る（残り${list.length - shown.length}回）</button>` : ''}`;
 }

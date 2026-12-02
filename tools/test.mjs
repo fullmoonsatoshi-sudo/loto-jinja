@@ -1097,6 +1097,268 @@ t('予備のせりふ（app.js の CHARS）：福が来る・神託が届く・�
       assert.equal(S.storedPart(n3, merged).length, 1);
     });
   }
+
+  // ---------- 過去の回の補完（当せん金・キャリーオーバーが欠けている回を、公式の回別CSVから少しずつ補う） ----------
+  {
+    // 補完のテストの「今」：手元のいちばん新しい回の30日後（どの回も抽せんから7日より前になる。データに回が足されても同じ）
+    const T0 = new Date(Math.max(...Object.values(all).map(l => Date.parse(`${l.at(-1).date}T12:00:00+09:00`))) + 30 * 86400e3), after = ms => new Date(T0.getTime() + ms);
+    const jdate = iso => { const [y, m, d] = iso.split('-').map(Number); return `${y}年${m}月${d}日`; };
+    const pad = x => String(x).padStart(2, '0');
+    // 回別CSVの形（実物と同じ並び）を、手元の回の数字から作る。over：数字・日付を変えるとき
+    const prizeOf = (k, n) => {
+      if (k.startsWith('numbers')) { const ks = k === 'numbers3' ? ['straight', 'box', 'setStraight', 'setBox', 'mini'] : ['straight', 'box', 'setStraight', 'setBox']; return { winners: Object.fromEntries(ks.map((x, i) => [x, n % 50 + i])), prizes: Object.fromEntries(ks.map((x, i) => [x, (i + 1) * 1000])) }; }
+      const tiers = GAMES[k].tiers;
+      return { winners: Array.from({ length: tiers }, (_, i) => i * 10 + n % 7 + 1), prizes: Array.from({ length: tiers }, (_, i) => (tiers - i) * 1000) };
+    };
+    const NAME = { loto6: 'ロト６', loto7: 'ロト７', miniloto: 'ミニロト' };
+    const csvFor = (group, n, over = {}) => {
+      if (group === 'numbers') {
+        const a = { ...all.numbers3.find(d => d.n === n), ...over }, b = all.numbers4.find(d => d.n === n);
+        const rows = (k, d) => { const p = prizeOf(k, n), L = { straight: 'ストレート', box: 'ボックス', setStraight: 'セット（ストレート）', setBox: 'セット（ボックス）', mini: 'ミニ' };
+          return [`ナンバーズ${k === 'numbers3' ? '３' : '４'}抽せん数字,${d.main.join('')}`, ...Object.keys(p.winners).map(x => `${L[x]},${x === 'straight' ? d.main.join('') + ',' : x === 'mini' ? '下２ケタ,' : ''}${p.winners[x]}口,${p.prizes[x]}円`), '販売実績額,1000円']; };
+        return ['A50', `第${n}回ナンバーズ,数字選択式全国自治宝くじ,${jdate(a.date)},東京`, ...rows('numbers3', a), ...rows('numbers4', b)].join('\r\n');
+      }
+      const d = { ...all[group].find(x => x.n === n), ...over }, p = prizeOf(group, n);
+      if (group === 'bingo5') return ['A54', `第${String(n).padStart(4, '0')}回ビンゴ５,数字選択式全国自治宝くじ,${jdate(d.date)},東京`, `ビンゴ５抽せん数字,${d.main.map(pad).join(',')}`,
+        ...p.winners.map((w, i) => `${i + 1}等,${w}口,${p.prizes[i]}円`)].join('\r\n');
+      return ['A51', `第${n}回${NAME[group]},数字選択式全国自治宝くじ,${jdate(d.date)},東京`, `本数字,${d.main.map(pad).join(',')},ボーナス数字,${d.bonus.map(pad).join(',')}`,
+        ...p.winners.map((w, i) => `${'１２３４５６'[i]}等,${w ? w + '口' : '該当なし'},${w ? p.prizes[i] + '円' : '該当なし'}`),
+        ...(group === 'miniloto' ? [] : [`キャリーオーバー,${n * 100}円`])].join('\r\n');
+    };
+    // 偽の公式：一覧は fixtures の実物、回別CSVは csvFor で作る。opts.status：回 → 404 など（関数なら呼ぶたびに決める）、opts.over：回 → 数字・日付の差し替え、opts.html：中身が HTML の回
+    const fillDeps = (group, opts = {}) => {
+      const calls = [];
+      const get = async url => {
+        calls.push(url);
+        const name = url.split('/').pop();
+        if (opts.net && opts.net.has(name)) throw new Error('通信できません');
+        if (name.endsWith('.csv')) return { status: 200, text: opts.lists?.[name.replace('.csv', '')] ?? listText(name.replace('.csv', '')), maxAge: 60 };
+        if (!name.endsWith('.CSV')) return { status: 404, text: '' };
+        const n = Number(name.slice(4, 8));
+        let st = opts.status?.[n]; if (typeof st === 'function') st = st();
+        if (st && st !== 200) return { status: st, text: '' };
+        if (opts.html?.has(n)) return { status: 200, text: '<html>ページが見つかりません</html>' };
+        try { return { status: 200, text: csvFor(group, n, opts.over?.[n]) }; } catch { return { status: 404, text: '' }; }
+      };
+      return { calls, get, storage: opts.storage || memStore(), now: () => opts.now || T0, sleep: async () => {} };
+    };
+    const csvNs = calls => calls.filter(u => /\.CSV$/.test(u)).map(u => Number(u.split('/').pop().slice(4, 8)));
+    const fillRun = async (group, draws, opts = {}) => {
+      const deps = fillDeps(group, opts);
+      const r = await S.syncGroup(group, { draws, bundled: opts.bundled, fill: true, priority: opts.priority, force: opts.force }, deps).catch(e => e);
+      return { r, deps, ns: csvNs(deps.calls) };
+    };
+    const copy = k => all[k].map(d => ({ ...d }));
+    // 欠けている回（手元の最新回を除く）を新しい順に。データに回が足されても（通しのテスト）同じテストが通るように、回の番号はここから取る
+    const LACK = (k, extra = d => false) => all[k].filter(d => d.n < all[k].at(-1).n && (!d.winners || !d.prizes || extra(d))).map(d => d.n).reverse();
+    const M = LACK('miniloto');
+
+    // 1. 欠けた過去回を補う（新しい回から古い回へ・1回に最大 FILL_MAX 回分）
+    {
+      const draws = { miniloto: copy('miniloto') };
+      const x = await fillRun('miniloto', draws);
+      t('補完：欠けている過去の回（ミニロト第1394回〜）を、新しい回から古い回へ公式の回別CSVで補う', () => {
+        assert.ok(!(x.r instanceof Error), String(x.r));
+        assert.deepEqual(x.ns, M.slice(0, 10));
+        assert.equal(x.r.filled, 10);
+        for (const n of x.ns) {
+          const d = draws.miniloto.find(y => y.n === n), o = all.miniloto.find(y => y.n === n);
+          assert.deepEqual(d.winners, prizeOf('miniloto', n).winners); assert.deepEqual(d.prizes, prizeOf('miniloto', n).prizes);
+          assert.deepEqual([d.n, d.date, d.main, d.bonus], [o.n, o.date, o.main, o.bonus]); // 数字・日付はそのまま
+        }
+        assert.equal(draws.miniloto.find(y => y.n === M[10]).winners, undefined); // 上限より先は次の機会に
+        assert.equal(x.r.fillLeft, M.length - 10);
+      });
+    }
+    for (const [group, kinds] of [['bingo5', ['bingo5']], ['numbers', ['numbers3', 'numbers4']], ['loto6', ['loto6']], ['loto7', ['loto7']]]) {
+      const from = LACK(kinds[0], d => group.startsWith('loto') && d.carryover == null)[0];
+      const draws = Object.fromEntries(kinds.map(k => [k, copy(k)]));
+      const x = await fillRun(group, draws);
+      t(`補完：${group} も補える（第${from}回から。ロト6・ロト7はキャリーオーバー）`, () => {
+        assert.ok(!(x.r instanceof Error), String(x.r));
+        assert.equal(x.ns[0], from); assert.equal(x.r.filled, 10);
+        for (const k of kinds) {
+          const d = draws[k].find(y => y.n === from);
+          if (group.startsWith('loto')) assert.equal(d.carryover, from * 100); else assert.deepEqual(d.prizes, prizeOf(k, from).prizes);
+          const o = all[k].find(y => y.n === from); if (o.winners) assert.deepEqual(d.winners, o.winners); // もとからある当せん金は書きかえない
+        }
+      });
+    }
+
+    // 2. 数字や日付が違えば補わない
+    {
+      const draws = { miniloto: copy('miniloto') };
+      const storage = memStore();
+      const o0 = all.miniloto.find(y => y.n === M[0]), other = Array.from({ length: 31 }, (_, i) => i + 1).filter(v => !o0.main.includes(v) && !o0.bonus.includes(v)).slice(0, 5);
+      const x = await fillRun('miniloto', draws, { storage, over: { [M[0]]: { main: other }, [M[1]]: { date: '2026-01-01' } } });
+      t('補完：公式の数字や日付が手元と違う回は補わない（数字も書きかえない）。その回は二度と読まない', () => {
+        const d94 = draws.miniloto.find(y => y.n === M[0]), d93 = draws.miniloto.find(y => y.n === M[1]);
+        assert.equal(d94.winners, undefined); assert.deepEqual(d94.main, all.miniloto.find(y => y.n === M[0]).main);
+        assert.equal(d93.winners, undefined); assert.equal(d93.date, all.miniloto.find(y => y.n === M[1]).date);
+        assert.ok(draws.miniloto.find(y => y.n === M[2]).winners); // ほかの回は補う
+        assert.equal(S.fillStatus('miniloto', M[0], storage), 'bad');
+      });
+      const y = await fillRun('miniloto', draws, { storage, now: after(10 * 60e3) });
+      t('補完：数字が違った回は、次からは読まない', () => { assert.ok(!y.ns.includes(M[0]) && !y.ns.includes(M[1])); assert.equal(y.ns[0], M[10]); });
+    }
+
+    // 3. 404 は「公式に無い」印をつけて二度と読まない
+    {
+      const draws = { miniloto: copy('miniloto') };
+      const storage = memStore();
+      const x = await fillRun('miniloto', draws, { storage, status: { [M[0]]: 404, [M[2]]: 404 } });
+      const y = await fillRun('miniloto', draws, { storage, now: after(6 * 60e3), priority: [M[0]] });
+      const z = await fillRun('miniloto', draws, { storage, now: after(365 * 86400e3) });
+      t('補完：404 の回は飛ばして「公式に無い」印をつけ、二度と読まない（画面で見ていても・1年後でも）', () => {
+        assert.deepEqual(x.ns.slice(0, 4), M.slice(0, 4)); assert.equal(x.r.filled, 8);
+        assert.ok(!y.ns.includes(M[0]) && !y.ns.includes(M[2]) && !z.ns.includes(M[0]) && !z.ns.includes(M[2]));
+        assert.equal(S.fillStatus('miniloto', M[0], storage), 'none');
+        assert.deepEqual(S.loadFillState('miniloto', storage).none, [M[2], M[0]]);
+      });
+      // 抽せんから7日以内の回の404は、まだ公開前かもしれないので一時的な失敗
+      const d2 = { miniloto: copy('miniloto') };
+      const st2 = memStore();
+      await fillRun('miniloto', d2, { storage: st2, status: { [M[0]]: 404 }, now: J(`${all.miniloto.find(v => v.n === M[0]).date}T20:00`) });
+      t('補完：抽せんから7日以内の回の404は「公式に無い」にしない（あとでまた読む）', () => assert.equal(S.fillStatus('miniloto', M[0], st2), 'retry'));
+    }
+
+    // 4. 一時的な失敗は、間隔をあけて再挑戦する
+    {
+      const draws = { miniloto: copy('miniloto') };
+      const storage = memStore();
+      let fail403 = true;
+      const status = { [M[0]]: () => (fail403 ? 403 : 200) };
+      const a = await fillRun('miniloto', draws, { storage, status });
+      const b = await fillRun('miniloto', draws, { storage, status, now: after(6 * 60e3) });
+      fail403 = false;
+      const c = await fillRun('miniloto', draws, { storage, status, now: after(7 * 60e3), priority: [M[0]] }); // 見ていても、待つ間は読まない
+      const d = await fillRun('miniloto', draws, { storage, status, now: after(12 * 60e3) });
+      t('補完：403 は一時的な失敗。その回は印をつけ、公式が読めない状態なのでその回の補完はそこでやめる', () => {
+        assert.deepEqual(a.ns, [M[0]]); assert.equal(a.r.filled, 0);
+      });
+      t('補完：一時的な失敗の回は、間隔（10分）をあけてから読み直す。ほかの回は先に進む', () => {
+        assert.ok(!b.ns.includes(M[0])); assert.equal(b.ns[0], M[1]);
+        assert.ok(!c.ns.includes(M[0])); assert.equal(c.ns.length, 0);
+        assert.ok(d.ns.includes(M[0])); assert.ok(draws.miniloto.find(v => v.n === M[0]).winners);
+        assert.equal(S.fillStatus('miniloto', M[0], storage), 'pending'); // 取れたら印は消える
+      });
+      // 通信エラーも一時的な失敗
+      const st2 = memStore(), d2 = { miniloto: copy('miniloto') };
+      const e = await fillRun('miniloto', d2, { storage: st2, net: new Set([`A101${String(M[0]).padStart(4, '0')}.CSV`]) });
+      t('補完：通信エラーも一時的な失敗（その回の補完はやめ、あとで読み直す）', () => { assert.deepEqual(e.ns, [M[0]]); assert.equal(S.fillStatus('miniloto', M[0], st2), 'retry'); });
+      // 形式の違い（HTML が返る）：ほかの回は続け、何回か読み直してもだめならあきらめる
+      const st3 = memStore(), d3 = { miniloto: copy('miniloto') };
+      const html = new Set([M[0]]);
+      let lastNs = null, when = 0;
+      for (let i = 0; i < S.MAX_FORMAT_TRIES; i++) {
+        const r = await fillRun('miniloto', d3, { storage: st3, html, now: after(when) });
+        if (i === 0) lastNs = r.ns;
+        assert.ok(r.ns.includes(M[0]), `${i + 1}回目に読む`);
+        when += S.RETRY_MS[i] + 1000;
+      }
+      const g = await fillRun('miniloto', d3, { storage: st3, html, now: after(when + 365 * 86400e3) });
+      t('補完：形式が違う（読めない）回は一時的な失敗。ほかの回は続け、間隔をあけて読み直し、5回だめならあきらめる', () => {
+        assert.equal(lastNs[0], M[0]); assert.equal(lastNs.length, 10);
+        assert.ok(!g.ns.includes(M[0])); assert.equal(S.fillStatus('miniloto', M[0], st3), 'bad');
+      });
+      t('補完：再挑戦の間隔は10分・1時間・6時間・1日・1週間', () => assert.deepEqual(S.RETRY_MS, [600e3, 3600e3, 6 * 3600e3, 86400e3, 7 * 86400e3]));
+    }
+
+    // 5. 上限と間隔を守る
+    {
+      const draws = { miniloto: copy('miniloto') };
+      const storage = memStore();
+      const a = await fillRun('miniloto', draws, { storage });
+      const b = await fillRun('miniloto', draws, { storage, now: after(60e3) });
+      const c = await fillRun('miniloto', draws, { storage, now: after(S.FILL_GAP_MS) });
+      const p1 = await fillRun('miniloto', draws, { storage, now: after(S.FILL_GAP_MS + 5e3), priority: [1200, 1300, 9999, 1414] });
+      const p2 = await fillRun('miniloto', draws, { storage, now: after(S.FILL_GAP_MS + 30e3), priority: [1200, 1300, 1100] });
+      t(`補完：1回に読むのは最大${S.FILL_MAX}回分。前回から${S.FILL_GAP_MS / 60e3}分たつまでは裏の補完をしない`, () => {
+        assert.equal(S.FILL_MAX, 10);
+        assert.equal(a.ns.length, 10); assert.equal(b.ns.length, 0); assert.equal(b.r.filled, 0); assert.equal(c.ns.length, 10);
+        assert.equal(c.ns[0], M[10]);
+      });
+      t(`補完：画面で見ている回は先に読む（前回から${S.FILL_PRIORITY_GAP_MS / 1000}秒たてば、裏の補完の間隔を待たない。そのときは見ている回だけ）`, () => {
+        assert.deepEqual(p1.ns, []); // 15秒たっていない
+        assert.deepEqual(p2.ns, [1300, 1200, 1100]);
+        assert.ok(draws.miniloto.find(v => v.n === 1300).winners);
+      });
+      const q = await fillRun('miniloto', draws, { storage, now: after(S.FILL_GAP_MS * 3), priority: [1000] });
+      t('補完：間隔をあけたときは、見ている回のあとに新しい回から古い回へ（合わせて上限まで）', () => { assert.equal(q.ns[0], 1000); assert.equal(q.ns[1], M[20]); assert.equal(q.ns.length, 10); });
+      // 何度か開くうちに全部埋まる（ビンゴ5：478回）
+      const bd = { bingo5: copy('bingo5') }, bs = memStore();
+      let runs = 0;
+      for (let i = 0; i < 100 && bd.bingo5.slice(0, -1).some(v => !v.winners); i++, runs++) await fillRun('bingo5', bd, { storage: bs, now: after(i * S.FILL_GAP_MS) });
+      const nb = LACK('bingo5').length;
+      t(`補完：何度か開くうちに全部埋まる（ビンゴ5の${nb}回は${Math.ceil(nb / 10)}回で。手元の最新回は一覧を読むときに確かめる）`, () => { assert.ok(bd.bingo5.slice(0, -1).every(v => v.winners && v.prizes)); assert.equal(runs, Math.ceil(nb / 10)); });
+    }
+
+    // 6. 新しい回の取り込みが先。補完はその残りの枠で
+    {
+      const draws = { loto6: upto('loto6', 2156) };
+      delete draws.loto6.at(-1).carryover;
+      const lists = { loto6: listText('loto6') };
+      const x = await fillRun('loto6', draws, { lists, now: J('2026-11-27T12:00') });
+      t('補完：新しい回の取り込み（と手元の最新回の確かめ）が先。補完は残りの枠で、合わせて上限まで', () => {
+        assert.ok(!(x.r instanceof Error), String(x.r));
+        assert.equal(x.r.added, 2);
+        assert.deepEqual(x.ns.slice(0, 3), [2156, 2157, 2158]);
+        assert.equal(x.ns.length, S.FILL_MAX); assert.deepEqual(x.ns.slice(3), [2155, 2154, 2153, 2152, 2151, 2150, 2149]);
+        assert.equal(draws.loto6.find(v => v.n === 2150).carryover, 215000);
+        assert.equal(draws.loto6.at(-1).n, 2158);
+      });
+      const y = await fillRun('loto6', { loto6: upto('loto6', 2150) }, { lists: { loto6: listText('loto6').replace('第2158回', '第2160回') }, now: J('2026-11-27T12:00'), force: true });
+      t('補完：公式の一覧が読めない・回が大きく遅れているときも、読む回別CSVは合わせて上限まで', () => assert.ok(y.ns.length <= S.FILL_MAX, String(y.ns)));
+      const z = await fillRun('loto6', { loto6: upto('loto6', 2156) }, { lists: { loto6: '<html>メンテナンス中</html>' }, now: J('2026-11-27T12:00') });
+      t('補完：公式の一覧をいま読めなかったときは、補完もしない', () => assert.equal(z.ns.length, 0));
+    }
+
+    // 7. 保存と読み込みで消えない
+    {
+      const bundled = all.numbers3, bundled4 = all.numbers4;
+      const storage = memStore();
+      const draws = { numbers3: S.loadStored('numbers3', bundled, storage), numbers4: S.loadStored('numbers4', bundled4, storage) };
+      const bun = { numbers3: bundled, numbers4: bundled4 };
+      await fillRun('numbers', draws, { storage, bundled: bun });
+      await fillRun('numbers', draws, { storage, bundled: bun, now: after(S.FILL_GAP_MS) });
+      const saved = storage.get('sync.draws.numbers3');
+      t('保存：補った回は端末に保存され、読み込み直しても残る（ナンバーズ3・4）', () => {
+        assert.equal(saved.draws.length, 20);
+        assert.deepEqual(S.loadStored('numbers3', bundled, storage), draws.numbers3);
+        assert.deepEqual(S.loadStored('numbers4', bundled4, storage), draws.numbers4);
+        assert.ok(S.loadStored('numbers3', bundled, storage).find(v => v.n === 7105).winners);
+      });
+      t('保存：補っただけの回は短い形で保存する（全履歴を補っても端末の保存場所に収まる）', () => {
+        assert.ok(saved.draws.every(e => 'w' in e && 'p' in e && !('winners' in e)));
+        const per = JSON.stringify(saved.draws).length / saved.draws.length;
+        assert.ok(per < 110, String(per)); // 1回およそ100文字 → 7000回で約0.7MB
+      });
+      // ロト6：キャリーオーバーを補った回と、公式から入った新しい回が両方残る
+      const b6 = upto('loto6', 2156).map(d => { const { carryover, ...x } = d; return x; });
+      const s6 = memStore();
+      const d6 = { loto6: S.loadStored('loto6', b6, s6) };
+      await fillRun('loto6', d6, { storage: s6, bundled: { loto6: b6 }, now: J('2026-11-27T12:00') });
+      t('保存：キャリーオーバーを補った回と、新しく取り込んだ回が保存され、次に開いたときも残る', () => {
+        const again = S.loadStored('loto6', b6, s6);
+        assert.deepEqual(again, d6.loto6);
+        assert.equal(again.find(v => v.n === 2150).carryover, 215000);
+        assert.equal(again.at(-1).n, 2158);
+        assert.ok(s6.get('sync.fill.loto6').last > 0); // 補完の記録も保存
+      });
+      t('保存：壊れた補完の記録は使わない（初めからやり直す）', () => {
+        const st = memStore(); st.set('sync.fill.loto6', 'こわれた');
+        assert.deepEqual(S.loadFillState('loto6', st), { v: 1, last: 0, none: [], bad: [], retry: {} });
+        st.set('sync.fill.loto6', { v: 1, last: 5, none: [1, 'x'], bad: null, retry: { 3: [1, 2], 4: 'x' } });
+        assert.deepEqual(S.loadFillState('loto6', st), { v: 1, last: 5, none: [1], bad: [], retry: { 3: [1, 2] } });
+      });
+    }
+    // ウェブ版の表示はそのまま・アプリは「取得中」
+    t('画面：アプリでは当せん金が無い回に「当せん金を取得中…」と出し、ウェブ版は今までどおり', () => {
+      const app = fs.readFileSync(new URL('../src/app.js', import.meta.url), 'utf8');
+      assert.match(app, /当せん金を取得中…/);
+      assert.match(app, /当せん金は公式発表でご確認ください/);
+    });
+  }
 }
 
 

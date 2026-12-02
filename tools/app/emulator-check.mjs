@@ -1,6 +1,7 @@
 // エミュレーターで起動したアプリを adb で操作して、画面を撮り、動きを確かめる（emulator-check.sh から呼ぶ）。
 // ・タップは adb（input tap）で行う。押す場所は、WebView の中の部品の位置（Chrome の開発者ツールの仕組みで読む）から計算する
 // ・同意 → ホーム（バナー広告・取り込み）→ 神託（リワードのテスト広告を最後まで見る）→ マイ番号（登録）→ 戻るボタン
+// ・当せん金の補完（ミニロトの結果一覧で「当せん金を取得中…」→ 取りにいったあとの表示）
 // ・JS のエラー（例外・console.error）が無いこと
 // 結果は <出力フォルダ>/emulator-<印>-summary.txt と emulator-<印>-NN-*.png（印は API の番号。環境変数 EMU_TAG）
 import { execFileSync } from 'child_process';
@@ -278,6 +279,34 @@ async function main() {
   await sleep(1500);
   shot('back-home');
   await checkBottom('プライバシーポリシーから戻ったホーム');
+
+  // 当せん金の補完：ロト6はホームを開いたときに裏で（キャリーオーバー）、ミニロトは結果一覧で見ている古い回（当せん金なし）を先に、公式の回別CSVから取りにいく
+  note(`当せん金の補完のログ：${consoleLog.filter(l => /当せん金の補完/.test(l)).join(' ／ ') || '（なし）'}`);
+  note(`ロト6の補完の記録：${(await js("localStorage.getItem('lotojinja.sync.fill.loto6')")) || '（なし）'}`.slice(0, 600));
+  await js('window.scrollTo(0, 0)');
+  await tap('[data-game=miniloto]');
+  await waitFor("document.querySelector('.result-head')?.textContent.includes('ミニロト')", 15000);
+  await tap('[data-tab=history]');
+  check('結果一覧（ミニロト）が開く', await waitFor("document.querySelectorAll('#histList li').length >= 50", 15000));
+  // 当せん金の無い回は「当せん金を取得中…」と出て、取りにいったあとは当せん金（取れた）か「公式サイトにデータがありません」か「あとで自動で取り直します」に変わる
+  const target = await js("(() => { const li = [...document.querySelectorAll('#histList li')].find(l => l.lastElementChild.textContent === '当せん金を取得中…'); return li ? li.querySelector('b').textContent : null; })()");
+  check('結果一覧：当せん金の無い回に「当せん金を取得中…」と出る', !!target, target || '該当の回なし');
+  if (target) {
+    await js(`[...document.querySelectorAll('#histList li')].find(l => l.querySelector('b').textContent === '${target}')?.scrollIntoView({ block: 'center' })`);
+    await sleep(1500);
+    shot('history-fetching');
+    const done = await waitFor(`(() => { const li = [...document.querySelectorAll('#histList li')].find(l => l.querySelector('b').textContent === '${target}'); return !!li && li.lastElementChild.textContent !== '当せん金を取得中…'; })()`, 90000);
+    const text = await js(`[...document.querySelectorAll('#histList li')].find(l => l.querySelector('b').textContent === '${target}')?.lastElementChild.textContent`);
+    check('結果一覧：取りにいったあと、画面の表示が変わる（当せん金・公式に無い・あとで取り直す のどれか）', done, `${target}：${text}`);
+    await sleep(1000);
+    shot('history-filled');
+  }
+  note(`ミニロトの補完の記録：${(await js("localStorage.getItem('lotojinja.sync.fill.miniloto')")) || '（なし）'}`.slice(0, 600));
+  note(`当せん金の補完のログ（ミニロトのあと）：${consoleLog.filter(l => /当せん金の補完（miniloto）/.test(l)).join(' ／ ') || '（なし）'}`);
+  await js('window.scrollTo(0, 0)');
+  await tap('[data-game=loto6]');
+  await tap('[data-tab=home]');
+  check('ホームに戻る', await waitFor("document.querySelector('.result-head')?.textContent.includes('ロト6')", 15000));
   await back();
   await sleep(2000);
   check('戻るボタン：ホームならアプリを閉じる', !new RegExp(PKG).test(resumed()), resumed().trim());
