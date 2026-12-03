@@ -943,7 +943,7 @@ t('予備のせりふ（app.js の CHARS）：福が来る・神託が届く・�
   }
   {
     // 手元の最新回（キャリーオーバーなし）の確かめに失敗しても、新しい回は公式から取り込む
-    const draws = { loto6: all.loto6.filter(d => d.n <= 2156).map(d => ({ ...d })) };
+    const draws = { loto6: all.loto6.filter(d => d.n <= 2156).map(d => { const c = { ...d }; if (c.n === 2156) delete c.carryover; return c; }) };
     const deps = makeDeps();
     const r = await S.syncGroup('loto6', { draws }, deps);
     t('公式から：手元の最新回の確かめ（回別CSV）が読めなくても、新しい回は公式から取り込む', () => {
