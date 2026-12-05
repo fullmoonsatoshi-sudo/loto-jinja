@@ -923,7 +923,7 @@ t('予備のせりふ（app.js の CHARS）：福が来る・神託が届く・�
     const draws = { loto6: upto('loto6', 2156) };
     await S.syncGroup('loto6', { draws }, makeDeps());
     t('公式から：取り込んだ回は取り込み済みデータと同じ中身（公式の印 src つき）', () => {
-      assert.deepEqual(draws.loto6.slice(-2).map(noSrc), all.loto6.filter(d => d.n >= 2157));
+      assert.deepEqual(draws.loto6.slice(-2).map(noSrc), all.loto6.filter(d => d.n >= 2157 && d.n <= 2158));
       assert.ok(draws.loto6.slice(-2).every(d => d.src === 'official'));
     });
   }
@@ -961,7 +961,7 @@ t('予備のせりふ（app.js の CHARS）：福が来る・神託が届く・�
     t(`予備へ切り替え：${label}なら GitHub Pages のデータから取り込む`, () => {
       assert.equal(r.source, 'backup'); assert.equal(r.added, 2); assert.equal(r.error, null); assert.match(r.note, /予備/);
       assert.ok(deps.calls.includes(S.backupUrl('loto6')));
-      assert.deepEqual(draws.loto6.slice(-2).map(noSrc), all.loto6.filter(d => d.n >= 2157));
+      assert.deepEqual(draws.loto6.slice(-2).map(noSrc), all.loto6.filter(d => d.n >= 2157 && d.n <= 2158));
       assert.ok(draws.loto6.slice(-2).every(d => d.src === 'backup'));
     });
   }
