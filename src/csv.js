@@ -87,6 +87,8 @@ export function parseCsv(kind, text) {
 
 // 口数・金額は行の最後の2つ（「68口,84700円」。該当なしは 0）
 function countAndPrize(row) {
+  // 古い回の公式CSVには、行の終わりに空の欄がついていることがある（「ボックス,323口,28000円,」ナンバーズ第4521回）
+  if (row) { row = [...row]; while (row.length && row.at(-1) === '') row.pop(); }
   if (!row || row.length < 3) throw new Error('口数・金額の行が読めません');
   const w = row.at(-2), p = row.at(-1);
   const ok = s => /^(\d+)(口|円)$/.test(s) || s === '該当なし';

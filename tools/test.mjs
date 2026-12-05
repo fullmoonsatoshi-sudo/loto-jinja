@@ -1410,6 +1410,13 @@ t('予備のせりふ（app.js の CHARS）：福が来る・神託が届く・�
         assert.equal(nu.date, '2013-02-08'); assert.deepEqual(nu.numbers3.main, pick('numbers3', 3562).main); assert.deepEqual(nu.numbers4.main, pick('numbers4', 3562).main);
         assert.equal(nu.numbers3.prizes.mini, 10800); assert.equal(nu.numbers4.winners.setBox, 1760);
       });
+      t('古い公式CSV：行の終わりに空の欄がある形（ナンバーズ第4521回）も読める', () => {
+        const nu = parseNumbersCsv(old('A1004521.CSV'));
+        assert.equal(nu.date, '2016-10-26'); assert.deepEqual(nu.numbers3.main, [0, 9, 0]); assert.deepEqual(nu.numbers4.main, [5, 0, 3, 0]);
+        assert.deepEqual(nu.numbers3.winners, { straight: 81, box: 323, setStraight: 177, setBox: 405, mini: 510 });
+        assert.deepEqual(nu.numbers4.prizes, { straight: 884400, box: 73700, setStraight: 479000, setBox: 36800 });
+        assert.deepEqual(nu.numbers3.main, pick('numbers3', 4521).main);
+      });
       // アプリの補完でも、古い回のCSVで当せん金が入る
       const draws = { bingo5: holes('bingo5', [1]) };
       const deps = { get: async u => (u.endsWith('A1040001.CSV') ? { status: 200, text: old('A1040001.CSV') } : { status: 404, text: '' }), storage: memStore(), now: () => T0, sleep: async () => {} };
